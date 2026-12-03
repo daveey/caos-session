@@ -192,6 +192,15 @@ The imported repo may define its own build and test tools under
 
 Only things an error message does not teach:
 
+- **Bare PR and issue numbers.** Never write a PR or issue as `#563` or
+  `PR 563`. A bare number is resolved against whatever repository the viewer
+  has open, which here is usually this client repo, so the link lands on the
+  wrong issue or a missing page. Write a markdown link with the full URL,
+  `[owner/repo#563](https://github.com/owner/repo/pull/563)`, with owner and
+  repo taken from the `repository` line the tool printed (`stack-publish`,
+  `ci-status`) and not from this repo. If you must use a short form, qualify
+  it: `owner/repo#563`. A stack's own number is not a PR; link only what
+  you have confirmed is one.
 - **Skipping the stack for a small change.** A session asked for a one-word
   spelling fix imported, copied to `99-dirty`, edited, and then
   `publish-source`d `99-dirty` straight to the harness's branch. Every tool
