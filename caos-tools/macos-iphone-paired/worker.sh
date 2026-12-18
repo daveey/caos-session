@@ -72,6 +72,43 @@ set +e
 RC=$?
 set -e
 
+# Strip newly created .gitignore-matched build outputs (.build/, DerivedData/,
+# *.xcodeproj/, __pycache__/, .DS_Store) that did not exist in the input commit
+# tree so `caos put` stays sub-second and `stack-publish` never rejects ignored files.
+rm -rf "$WORK/.git"
+find "$WORK" -name '.DS_Store' -exec rm -f {} + 2>/dev/null || true
+if command -v git >/dev/null 2>&1 && [ -x /usr/bin/python3 ]; then
+  CLEAN_GIT="$TMP_BASE/caos-clean.git"
+  rm -rf "$CLEAN_GIT"
+  if git --git-dir="$CLEAN_GIT" init -q 2>/dev/null; then
+    /usr/bin/python3 - "$CLEAN_GIT" "$WORK" "$CAOS_CAS_DIR/resolved-root" <<'PY' || true
+import os, shutil, subprocess, sys
+git_dir, work, orig = sys.argv[1], sys.argv[2], sys.argv[3]
+out = subprocess.check_output(
+    ["git", f"--git-dir={git_dir}", f"--work-tree={work}", "ls-files", "--others", "-i", "--exclude-standard", "--directory", "-z"],
+)
+for raw in out.split(b"\0"):
+    if not raw:
+        continue
+    rel = raw.decode("utf-8", "surrogateescape").rstrip("/")
+    if not rel or ".." in rel.split("/"):
+        continue
+    orig_path = os.path.join(orig, rel)
+    work_path = os.path.join(work, rel)
+    if os.path.lexists(orig_path) or not os.path.lexists(work_path):
+        continue
+    if os.path.isdir(work_path) and not os.path.islink(work_path):
+        shutil.rmtree(work_path, ignore_errors=True)
+    else:
+        try:
+            os.unlink(work_path)
+        except OSError:
+            pass
+PY
+  fi
+  rm -rf "$CLEAN_GIT"
+fi
+
 caos put "$WORK" "$CAOS_CAS_DIR/newtree"
 
 {
