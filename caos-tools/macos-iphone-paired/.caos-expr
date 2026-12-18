@@ -2,6 +2,7 @@ HELP=<<END
 Run sh -c natively on the Apple Silicon MacBook Pro with the USB/CoreDevice-paired physical iPhone (serialized 1-at-a-time, gated on physical paired iPhone availability, preserving host `$HOME`) over a writable copy of an imported source-tree commit layer (`root`, e.g. `sources/<repo>/01-<name>`). Suitable for `xcrun devicectl` deployment and physical-device verification.
 @param cmd Shell command to execute against the paired physical iPhone (`sh -c`).
 @param {string} [cwd] Optional working directory relative to `root`.
+@param {string} [host-auth] Runner host-auth token injected automatically by the worker harness.
 @writer
 @root
 @request-id
