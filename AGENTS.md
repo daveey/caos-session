@@ -246,6 +246,7 @@ is specific to one project.
 ## Native macOS & Paired-iPhone Host Tools (`caos-tools/macos-*`)
 
 In addition to Linux `caos-std/bash-tool`, this session provides native Apple Silicon macOS host tools under `caos-tools/`:
+- `caos-tools/macos-swift-test`: Memoized + incrementally cached pure reader tool (`@root`) for macOS SwiftPM verification (`mode="test"|"build"|"release-build"|"release-and-test"`, optional `only="<TestTargetOrFilter>"`, `cwd`, `test-salt`). Identical Git code trees return in ~0ms from CAOS CAS; edited trees compile incrementally inside per-slot persistent workspaces on the Mac Mini. Compiles macOS SwiftPM targets only (verify `#if os(iOS)` / `UIKit` / `Softmax` / Simulator targets via `xcodebuild` in `caos-tools/macos-xcode`).
 - `caos-tools/macos-xcode`: Runs `cmd` (`sh -c`) natively on the dedicated Apple Silicon Mac Mini (`Xcode`, `swift`, `xcrun simctl`, `cargo`, Homebrew). Always pass `root="sources/<repo>/<layer>"` (an imported source-tree commit layer), `-derivedDataPath "$CAOS_DERIVED_DATA"` to `xcodebuild`, and `--set "$CAOS_SIM_SET"` to `xcrun simctl`.
 - `caos-tools/macos-gui`: Runs `cmd` (`sh -c`) serialized 1-at-a-time in the Mac Mini Aqua GUI session (`screencapture`, `osascript`, desktop app UI testing) over `root="sources/<repo>/<layer>"`.
 - `caos-tools/macos-iphone-paired`: Runs `cmd` (`sh -c`) serialized 1-at-a-time on the MacBook Pro connected to the paired physical iPhone (`xcrun devicectl`) over `root="sources/<repo>/<layer>"`.
