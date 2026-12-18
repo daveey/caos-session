@@ -42,7 +42,7 @@ RESOLVE_TIMEOUT_SECS = 300
 BUILD_TEST_TIMEOUT_SECS = 900
 MIN_WARM_SLOT_FREE_BYTES = 4 * 1024 * 1024 * 1024
 
-TRANSIENT_INFRA_PATTERNS = (
+RESOLVE_TRANSIENT_INFRA_PATTERNS = (
     "required org/github installation token unavailable",
     "no eligible github app installation",
     "token-broker",
@@ -57,13 +57,29 @@ TRANSIENT_INFRA_PATTERNS = (
     "operation timed out",
 )
 
+# During `swift build` / `swift test`, unit tests under test (e.g. URLSession loopback tests)
+# may legitimately print "Operation timed out" or "Connection reset by peer" on assertion failure.
+# Restrict build/test-phase infra exits to explicit git/SwiftPM/token-broker fetch signatures.
+BUILD_TRANSIENT_INFRA_PATTERNS = (
+    "required org/github installation token unavailable",
+    "no eligible github app installation",
+    "fatal: could not read username",
+    "terminal prompts disabled",
+    "fatal: unable to access 'https://",
+    "could not resolve host: github.com",
+    "the requested url returned error:",
+    "error: failed to clone repository",
+)
+
 CORRUPT_BUILD_DB_PATTERNS = (
     "unable to open build database",
     "database is locked",
     "database disk image is malformed",
-    "malformed",
-    "build.db",
-    "manifest.db",
+    "malformed or corrupted ast",
+    "malformed module",
+    "error: accessing build database",
+    "manifest.db:",
+    "build.db:",
     "is out of date and needs to be rebuilt",
 )
 
@@ -324,9 +340,14 @@ def run_swift_single_pgid(
             pass
 
 
-def has_transient_infra_error(output: str) -> bool:
+def has_resolve_transient_infra_error(output: str) -> bool:
     lower = output.lower()
-    return any(pat in lower for pat in TRANSIENT_INFRA_PATTERNS)
+    return any(pat in lower for pat in RESOLVE_TRANSIENT_INFRA_PATTERNS)
+
+
+def has_build_transient_infra_error(output: str) -> bool:
+    lower = output.lower()
+    return any(pat in lower for pat in BUILD_TRANSIENT_INFRA_PATTERNS)
 
 
 def has_corrupt_build_db(output: str) -> bool:
@@ -384,7 +405,7 @@ def ensure_packages_resolved(run_cwd: str, spm_cache: str, force: bool = False) 
             f.write(digest + "\n")
         return
 
-    if LOCAL_MANIFEST_ERR_RE.search(out) and not has_transient_infra_error(out):
+    if LOCAL_MANIFEST_ERR_RE.search(out) and not has_resolve_transient_infra_error(out):
         put_result(
             f"exit: {rc}\nstep: swift package resolve\noutput:\n{out}",
             "swift package resolve failed (invalid Package.swift)",
@@ -409,7 +430,7 @@ def ensure_packages_resolved(run_cwd: str, spm_cache: str, force: bool = False) 
             f.write(digest + "\n")
         return
 
-    if LOCAL_MANIFEST_ERR_RE.search(out2) and not has_transient_infra_error(out2):
+    if LOCAL_MANIFEST_ERR_RE.search(out2) and not has_resolve_transient_infra_error(out2):
         put_result(
             f"exit: {rc2}\nstep: swift package resolve\noutput:\n{out2}",
             "swift package resolve failed (invalid Package.swift)",
@@ -547,7 +568,7 @@ def main() -> None:
             )
             combined_logs.append(f"$ {' '.join(argv)}\n{out}")
             if rc != 0:
-                if has_transient_infra_error(out):
+                if has_build_transient_infra_error(out):
                     sys.stderr.write(
                         "macos-swift-test: uncached transient credential/network error during build:\n"
                         + out[-MAX_OUTPUT_CHARS:]
