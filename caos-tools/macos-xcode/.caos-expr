@@ -1,0 +1,10 @@
+HELP=<<END
+Run sh -c natively on the Apple Silicon Mac Mini Xcode/Simulator host over a writable copy of an imported source-tree commit layer (`root`, e.g. `sources/<repo>/01-<name>`). Any file edits or generated files in the tree are saved back to `root`.
+Isolated per-job directories are pre-configured in `$CAOS_DERIVED_DATA`, `$CAOS_SIM_SET`, `$TMPDIR`, and `$HOME` (with Xcode, Swift, Homebrew, and Rust on `$PATH`). Always pass `-derivedDataPath "$CAOS_DERIVED_DATA"` to `xcodebuild` and `--set "$CAOS_SIM_SET"` to `xcrun simctl`.
+@param cmd Shell command to execute on macOS (`sh -c`).
+@param {string} [cwd] Optional working directory relative to `root`.
+@writer
+@root
+@request-id
+END
+curry --base:host=darwin-arm64/xcode --worker1:@=worker.sh --help=$HELP

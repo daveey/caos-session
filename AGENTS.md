@@ -22,9 +22,10 @@ of them, it is a std tool, so run it through `run`:
 
 ```
 run(path="caos-std/import-source",
-    arguments={"source": "https://github.com/<owner>/<repo>.git",
+    arguments={"root": "sources/<repo>",
+               "source": "https://github.com/<owner>/<repo>.git",
                "revision": "main",
-               "into": "sources/<repo>/00-base"})
+               "into": "00-base"})
 ```
 
 The server fetches it directly from GitHub — nothing is cloned into this
@@ -40,14 +41,14 @@ one way to get a change out, and it is the same for a typo as for a feature:
 a one-word fix is a one-layer stack. Every step runs through `run` as above.
 
 ```
-1. run(path="caos-std/import-source", ...  into="sources/<repo>/00-base")      # above
-2. run(path="caos-std/copy", arguments={"from": "sources/<repo>/00-base", "to": "sources/<repo>/99-dirty"})
-3. ... edit sources/<repo>/99-dirty with caos-std/write or caos-std/edit ...
-4. run(path="caos-std/move", arguments={"from": "sources/<repo>/99-dirty", "to": "sources/<repo>/01-<name>"})
-5. run(path="caos-std/write", arguments={"file-path": "sources/<repo>/01-<name>.pr.md",
+1. run(path="caos-std/import-source", arguments={"root": "sources/<repo>", "source": "https://github.com/<owner>/<repo>.git", "revision": "main", "into": "00-base"})
+2. run(path="caos-std/copy", arguments={"root": "sources/<repo>", "from": "00-base", "to": "99-dirty"})
+3. ... edit files under sources/<repo>/99-dirty with caos-std/write or caos-std/edit (passing root="sources/<repo>/99-dirty/<file>") ...
+4. run(path="caos-std/move", arguments={"root": "sources/<repo>", "from": "99-dirty", "to": "01-<name>"})
+5. run(path="caos-std/write", arguments={"root": "sources/<repo>/01-<name>.pr.md",
                                         "content": "<PR title>\n\n<PR body>\n"})
-6. run(path="caos-std/stack-sync", arguments={"stack": "sources/<repo>"})
-7. run(path="caos-std/stack-publish", arguments={"stack": "sources/<repo>"})
+6. run(path="caos-std/stack-sync", arguments={"root": "sources/<repo>"})
+7. run(path="caos-std/stack-publish", arguments={"root": "sources/<repo>"})
 ```
 
 Step 7 pushes `01-<name>` to the branch `<name>` and opens its PR from the
@@ -65,7 +66,7 @@ Do not:
 - **skip `GIT.md` because the change is small.** Read it before your first
   edit, not when the work starts to look like a "stack": every change is one.
   `eval-path(path="caos-std")` gives a tree hash, then
-  `run(path="caos-std/read", arguments={"in": <that hash>, "file-path": "GIT.md"})`.
+  `run(path="caos-std/read", arguments={"root": "<that hash>/GIT.md"})`.
   It covers what this section leaves out: more layers, updating the base,
   merging, PR comments, `stack-merge-to-master` and creating a new repo.
 
@@ -133,24 +134,21 @@ does not exist at the conversation root, not because the tool is unavailable
 
 `help()` with no path shows the session overview and the directories at the
 conversation root (`.caos` and `caos-std` in a fresh conversation).
-`help(path="caos-std/<name>")` prints a std tool's exact parameters — call it
-before the first use of any tool in a session, since the parameter name is
-not uniform (`caos-std/ls` takes `path`; `caos-std/read` instead takes
-`file-path`, and the tree to read it from is `in`, not `root`). `caos-std/`
+`help(path="caos-std/<name>")` prints a std tool's exact parameters. All std
+tree tools take `root` (e.g. `sources/<repo>/01-change/README.md` or
+`<tree-hash>/README.md` — never `in`, `path`, `file-path`, or `stack`). `caos-std/`
 exists only in the evaluated tree, so plain paths cannot see it directly:
 `eval-path(path="caos-std")` returns a tree hash, and
-`run(path="caos-std/read", arguments={"in": <hash>, "file-path": "README.md"})`
+`run(path="caos-std/read", arguments={"root": "<hash>/README.md"})`
 reads the index of every std tool. The std tools you will want most:
 
 - `caos-std/read` / `caos-std/ls` / `caos-std/grep` — read the conversation
-  tree.
-- `caos-std/write` / `caos-std/edit` — change a file. Every accepted change
-  records a child commit automatically; there is no staging step and nothing
-  to commit by hand. Give the full path from the conversation root (e.g.
-  `sources/<repo>/01-change/README.md`) rather than a bare filename plus an
-  `in` tree hash: passing `in` to `write`/`edit` has been observed to fail
-  with an unrelated-looking `.caos is protocol metadata` error instead of
-  writing the file. `in` is for the read-only tools (`read`/`ls`/`grep`).
+  tree via `root` (for `grep`, pass `{"root": "sources/<repo>/01-change", "pattern": "..."}`).
+- `caos-std/write` / `caos-std/edit` — change a file via `root` (e.g.
+  `{"root": "sources/<repo>/01-change/README.md", "content": "..."}` or
+  `{"root": "sources/<repo>/01-change/README.md", "old-string": "...", "new-string": "..."}`).
+  Every accepted change records a child commit automatically; there is no staging
+  step and nothing to commit by hand.
 - `caos-std/copy` / `caos-std/move` / `caos-std/remove` — copy, move or delete
   a file or directory. A source tree stays a source tree. `copy` and `move`
   create missing parent directories and refuse an existing destination.
@@ -244,3 +242,10 @@ before a session installs the new pin; until it is, every call is blocked with
 
 Fork this repository to add your own tools, instructions or pins. Nothing here
 is specific to one project.
+
+## Native macOS & Paired-iPhone Host Tools (`caos-tools/macos-*`)
+
+In addition to Linux `caos-std/bash-tool`, this session provides native Apple Silicon macOS host tools under `caos-tools/`:
+- `caos-tools/macos-xcode`: Runs `cmd` (`sh -c`) natively on the dedicated Apple Silicon Mac Mini (`Xcode`, `swift`, `xcrun simctl`, `cargo`, Homebrew). Always pass `root="sources/<repo>/<layer>"` (an imported source-tree commit layer), `-derivedDataPath "$CAOS_DERIVED_DATA"` to `xcodebuild`, and `--set "$CAOS_SIM_SET"` to `xcrun simctl`.
+- `caos-tools/macos-gui`: Runs `cmd` (`sh -c`) serialized 1-at-a-time in the Mac Mini Aqua GUI session (`screencapture`, `osascript`, desktop app UI testing) over `root="sources/<repo>/<layer>"`.
+- `caos-tools/macos-iphone-paired`: Runs `cmd` (`sh -c`) serialized 1-at-a-time on the MacBook Pro connected to the paired physical iPhone (`xcrun devicectl`) over `root="sources/<repo>/<layer>"`.
