@@ -1,0 +1,10 @@
+HELP=<<END
+Run a Linux development/test command (`sh -c`, bounded 300s timeout) with Python 3.12 (`pytest`, `uv`, `ruff`, `pyyaml`, `httpx`, `pydantic`), Node.js 22 (`node`, `npm`, `npx`), `git`, `rg`, `jq`, `curl`, and `sqlite3` over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`). Newly created `.gitignore`-matched build artifacts (`.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`) are automatically stripped before committing the resulting tree back to the session.
+@param cmd Shell command to execute (`sh -c`).
+@param {string} [cwd] Optional relative subdirectory inside `root`.
+@writer
+@root
+@request-id
+END
+IMAGE=run --base:@@=github:softmax-universe/daveey-caos?rev=3432f665ed0e278c72e6e20a4df0f7d51620b995&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
+curry --base=$IMAGE --worker1:@=worker.sh --help=$HELP

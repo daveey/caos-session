@@ -243,9 +243,10 @@ before a session installs the new pin; until it is, every call is blocked with
 Fork this repository to add your own tools, instructions or pins. Nothing here
 is specific to one project.
 
-## Native macOS & Paired-iPhone Host Tools (`caos-tools/macos-*`)
+## Linux Dev & Native macOS / Paired-iPhone Host Tools (`caos-tools/*`)
 
-In addition to Linux `caos-std/bash-tool`, this session provides native Apple Silicon macOS host tools under `caos-tools/`:
+In addition to minimal `caos-std/bash-tool` (which carries coreutils/`jq` only), this session provides pre-baked Linux and Apple Silicon macOS tools under `caos-tools/`:
+- `caos-tools/linux-dev`: Runs `cmd` (`sh -c`, 300s bounded timeout) in a hermetic Linux container bundling Python 3.12 (`pytest`, `uv`, `ruff`, `pyyaml`, `httpx`, `pydantic`), Node.js 22 (`node`, `npm`, `npx`), `git`, `rg`, `jq`, `curl`, and `sqlite3` over `root="sources/<repo>/<layer>"` (optional `cwd`). Newly created `.gitignore`-matched build artifacts (`.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`) are stripped automatically before saving the updated tree. Use this whenever an imported Linux repository does not define its own `caos-tools/*-test`.
 - `caos-tools/macos-swift-test`: Memoized + incrementally cached pure reader tool (`@root`) for macOS SwiftPM verification (`mode="test"|"build"|"release-build"|"release-and-test"`, optional `only="<TestTargetOrFilter>"`, `cwd`, `test-salt`). Identical Git code trees return in ~0ms from CAOS CAS; edited trees compile incrementally inside per-slot persistent workspaces on the Mac Mini. Compiles macOS SwiftPM targets only (verify `#if os(iOS)` / `UIKit` / `Softmax` / Simulator targets via `xcodebuild` in `caos-tools/macos-xcode`).
 - `caos-tools/macos-xcode`: Runs `cmd` (`sh -c`) natively on the dedicated Apple Silicon Mac Mini (`Xcode`, `swift`, `xcrun simctl`, `cargo`, Homebrew). Always pass `root="sources/<repo>/<layer>"` (an imported source-tree commit layer), `-derivedDataPath "$CAOS_DERIVED_DATA"` to `xcodebuild`, and `--set "$CAOS_SIM_SET"` to `xcrun simctl`.
 - `caos-tools/macos-gui`: Runs `cmd` (`sh -c`, 300s bounded timeout) serialized 1-at-a-time in the Mac Mini Aqua GUI session (`caos-ax status|open-url|windows|move-window|tree|press`, `screencapture`, `osascript`, desktop app UI testing) over `root="sources/<repo>/<layer>"`.
