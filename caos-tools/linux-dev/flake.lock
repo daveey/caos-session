@@ -10,17 +10,17 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1797573791,
-        "narHash": "sha256-Uu/H+4GPA++iA9UWqNlqqPhLppC21VWvW95FQRuOJgE=",
+        "lastModified": 1797902105,
+        "narHash": "sha256-Fbaafq0oBvXkoA1mlm7Pjuq2tzkdH1jBU8QpAqQGiDw=",
         "owner": "softmax-universe",
-        "repo": "daveey-caos",
-        "rev": "3432f665ed0e278c72e6e20a4df0f7d51620b995",
+        "repo": "caos",
+        "rev": "01e8129b622ef4a18b0fd3df87d7366bd106c8ec",
         "type": "github"
       },
       "original": {
         "owner": "softmax-universe",
-        "ref": "main",
-        "repo": "daveey-caos",
+        "repo": "caos",
+        "rev": "01e8129b622ef4a18b0fd3df87d7366bd106c8ec",
         "type": "github"
       }
     },
@@ -181,11 +181,11 @@
     },
     "nixpkgs_3": {
       "locked": {
-        "lastModified": 1790046670,
-        "narHash": "sha256-MYiI+CzL0tuWgRPjGsKCDHqYs2T3OzMlMQWOYWG0qso=",
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "6774f7bc253789b113a4f39285dc0fa100abeacc",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
         "type": "github"
       },
       "original": {

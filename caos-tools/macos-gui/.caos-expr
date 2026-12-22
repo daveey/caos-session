@@ -2,8 +2,9 @@ HELP=<<END
 Run sh -c natively on the Apple Silicon Mac Mini Aqua GUI session (serialized 1-at-a-time, preserving host `$HOME`) over a writable copy of an imported source-tree commit layer (`root`, e.g. `sources/<repo>/01-<name>`). Includes `caos-ax` on `PATH` (`status`, `open-url`, `windows`, `move-window`, `tree`, `press`) alongside `screencapture` and `osascript` for browser, Quartz/Accessibility UI automation, and macOS desktop app testing.
 @param cmd Shell command to execute in the macOS Aqua GUI session (`sh -c`).
 @param {string} [cwd] Optional working directory relative to `root`.
+@param {string} [host-auth] Runner host-auth token injected automatically by the worker harness.
 @writer
 @root
 @request-id
 END
-curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=darwin-arm64/gui --worker1:@=worker.sh --help=$HELP
+curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=daveey/darwin-arm64/gui --worker1:@=worker.sh --help=$HELP

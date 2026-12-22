@@ -7,4 +7,4 @@ Run sh -c natively on the Apple Silicon MacBook Pro with the USB/CoreDevice-pair
 @root
 @request-id
 END
-curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=darwin-arm64/iphone-paired --worker1:@=worker.sh --help=$HELP
+curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=daveey/darwin-arm64/iphone-paired --worker1:@=worker.sh --help=$HELP

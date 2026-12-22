@@ -3,8 +3,9 @@ Run sh -c natively on the Apple Silicon Mac Mini Xcode/Simulator host over a wri
 Isolated per-job directories are pre-configured in `$CAOS_DERIVED_DATA`, `$CAOS_SIM_SET`, `$TMPDIR`, and `$HOME` (with Xcode, Swift, Homebrew, and Rust on `$PATH`). Always pass `-derivedDataPath "$CAOS_DERIVED_DATA"` to `xcodebuild` and `--set "$CAOS_SIM_SET"` to `xcrun simctl`.
 @param cmd Shell command to execute on macOS (`sh -c`).
 @param {string} [cwd] Optional working directory relative to `root`.
+@param {string} [host-auth] Runner host-auth token injected automatically by the worker harness.
 @writer
 @root
 @request-id
 END
-curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=darwin-arm64/xcode --worker1:@=worker.sh --help=$HELP
+curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=daveey/darwin-arm64/xcode --worker1:@=worker.sh --help=$HELP
