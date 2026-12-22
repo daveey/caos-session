@@ -130,7 +130,7 @@ if [ -n "$TEST_SALT" ]; then
   EXTRA_ARGS+=("--test-salt=$TEST_SALT")
 fi
 
-REQ="$(caos prepare-request --base:host=darwin-arm64/xcode \
+REQ="$(caos prepare-request --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=darwin-arm64/xcode \
   --worker1:@="$CAOS_CAS_DIR/args/macos-worker" \
   --tree:@="$CAOS_CAS_DIR/resolved-tree" \
   --mode="$MODE" \

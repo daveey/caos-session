@@ -7,4 +7,4 @@ Isolated per-job directories are pre-configured in `$CAOS_DERIVED_DATA`, `$CAOS_
 @root
 @request-id
 END
-curry --base:host=darwin-arm64/xcode --worker1:@=worker.sh --help=$HELP
+curry --base:docker=unforged@sha256:0000000000000000000000000000000000000000000000000000000000000000 --required-mac=darwin-arm64/xcode --worker1:@=worker.sh --help=$HELP
