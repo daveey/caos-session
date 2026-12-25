@@ -5,4 +5,9 @@ initdb -D /tmp/pg -U postgres > /dev/null
 pg_ctl -D /tmp/pg -w -o "-k /tmp -c listen_addresses=" -l /tmp/pg.log start > /dev/null
 echo "postgres says $(psql -h /tmp -U postgres -tAc 'select 6*7')"
 pg_ctl -D /tmp/pg -w stop > /dev/null
+# Ready-made programs from PyPI: they need the usual Linux loader, and node also libstdc++.
+uv venv -q /tmp/venv
+uv pip install -q --python /tmp/venv/bin/python ruff==0.8.4 nodejs-wheel-binaries==22.12.0
+/tmp/venv/bin/ruff --version
+/tmp/venv/lib/python3.12/site-packages/nodejs_wheel/bin/node -e 'console.log("ready-made node says " + 6 * 7)'
 echo changed > file

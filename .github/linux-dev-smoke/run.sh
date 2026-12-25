@@ -20,5 +20,6 @@ out="$(cat "$work/cas/out/stdout")"
 printf '%s\n' "$out"
 grep -q '^exit: 0$' <<< "$out"
 grep -q '^postgres says 42$' <<< "$out"
+grep -q '^ready-made node says 42$' <<< "$out"
 grep -Eq '^timing: fetch [0-9.]+s, copy [0-9.]+s, command [0-9.]+s, clean [0-9.]+s, save [0-9.]+s$' <<< "$out"
 [ "$(cat "$work/cas/newtree/file")" = changed ]

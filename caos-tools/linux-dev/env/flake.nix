@@ -23,12 +23,25 @@
             mkdir -p $out
             install -m 755 ${./worker} $out/worker
           '';
+          # Packages from PyPI and npm carry ready-made programs that name the usual
+          # Linux loader (ruff in a .venv, Playwright's node). nix-ld stands there and
+          # starts them with the libraries below; programs from nixpkgs don't use it.
+          loader = pkgs.stdenv.cc.bintools.dynamicLinker;
+          usualLoader = {
+            x86_64-linux = "/lib64/ld-linux-x86-64.so.2";
+            aarch64-linux = "/lib/ld-linux-aarch64.so.1";
+          }.${system};
+          loaderRoot = pkgs.runCommand "linux-dev-loader" { } ''
+            mkdir -p "$out/$(dirname ${usualLoader})"
+            ln -s ${pkgs.nix-ld}/libexec/nix-ld "$out${usualLoader}"
+          '';
         in
         pkgs.dockerTools.buildLayeredImage {
           name = "linux-dev";
           tag = "latest";
           contents = [
             workerRoot
+            loaderRoot
             pkgs.bash
             pkgs.coreutils
             pkgs.diffutils
@@ -61,6 +74,8 @@
               "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
               "NIX_SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
               "GIT_SSL_CAINFO=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+              "NIX_LD=${loader}"
+              "NIX_LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc pkgs.zlib ]}"
               "PYTHONDONTWRITEBYTECODE=1"
               "UV_CACHE_DIR=/tmp/uv-cache"
               "NPM_CONFIG_CACHE=/tmp/npm-cache"
