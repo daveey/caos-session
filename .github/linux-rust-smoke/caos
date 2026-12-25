@@ -1,0 +1,24 @@
+#!/bin/bash
+# Stands in for the caos command. /jobs/<n> holds the arguments of call n and /src/<oid>
+# the tree that a call's root names; /cas/done/<n> gets its result.
+set -euo pipefail
+case "$1" in
+  kind) case "$2" in */root) echo commit ;; *) echo tree ;; esac ;;
+  hash) cat "$2" ;;
+  get) ;;
+  resolve) cp -RP "/src/$2" "$4"; chmod -R a-w "$4" ;;
+  put)
+    # As in caos, a path below /cas is written once.
+    if [ -e "$3" ]; then echo "$3 already exists" >&2; exit 1; fi
+    cp -RP "$2" "$3" ;;
+  next)
+    mkdir -p /cas/done
+    n=$(($(ls /cas/done | wc -l) + 1))
+    mv /cas/out "/cas/done/$n"
+    rm -r /cas/args
+    if [ ! -e "/jobs/$((n + 1))" ]; then exit 10; fi
+    cp -R "/jobs/$((n + 1))" /cas/args ;;
+  prepare-request) shift; printf '%s\n' "$@" > /cas/request; echo request-oid ;;
+  run-request-then) [ "$2" = request-oid ] ;;
+  *) echo "caos stand-in: unexpected: $*" >&2; exit 2 ;;
+esac
