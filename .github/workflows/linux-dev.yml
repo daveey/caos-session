@@ -1,4 +1,4 @@
-# Builds the images of caos-tools/linux-dev, linux-rust and grep and runs each tool in
+# Builds the images of caos-tools/linux-dev, linux-rust, linux-swift and grep and runs each tool in
 # its image. Runs on prod-caos use a tool as soon as a change is merged, so it is
 # checked before.
 name: linux-dev
@@ -10,9 +10,11 @@ on:
       - "AGENTS.md"
       - "caos-tools/linux-dev/**"
       - "caos-tools/linux-rust/**"
+      - "caos-tools/linux-swift/**"
       - "caos-tools/grep/**"
       - ".github/linux-dev-smoke/**"
       - ".github/linux-rust-smoke/**"
+      - ".github/linux-swift-smoke/**"
       - ".github/grep-smoke/**"
       - ".github/workflows/linux-dev.yml"
 
@@ -26,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tool: [linux-dev, linux-rust, grep]
+        tool: [linux-dev, linux-rust, linux-swift, grep]
     env:
       TOOL: ${{ matrix.tool }}
     steps:

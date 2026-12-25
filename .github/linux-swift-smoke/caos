@@ -1,0 +1,10 @@
+#!/bin/bash
+# Stands in for the caos command: /src is the tree that a call works on.
+case "$1" in
+  kind) case "$2" in */root) echo commit ;; *) echo tree ;; esac ;;
+  hash) echo smoke ;;
+  get) ;;
+  resolve) cp -RP /src "$4" ;;
+  put) cp -RP "$2" "$3" ;;
+  *) echo "caos stand-in: unexpected: $*" >&2; exit 2 ;;
+esac

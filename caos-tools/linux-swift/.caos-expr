@@ -1,0 +1,10 @@
+HELP=<<END
+Run a Swift command (`bash -c`, bounded 1500s timeout) on Linux x86_64 over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`): Swift 6.4 (`swift build`, `swift test --filter <Name>`), `clang`, `git`, `python3`, `curl`, `jq` and `rg`. For packages, or parts of them, that need no Apple framework: AppKit, UIKit, SwiftUI, Xcode and the Simulator exist only on the Macs (`caos-tools/macos-xcode`). Each call builds from scratch, so put a build and its tests into one call. `.build/` and other new `.gitignore`-matched files are not saved to the session.
+@param cmd Shell command to execute (`bash -c`), such as `swift test --filter <Name>`.
+@param {string} [cwd] Optional relative subdirectory inside `root`, such as the package's folder.
+@writer
+@root
+@request-id
+END
+IMAGE=run --base:@@=github:softmax-universe/daveey-caos?rev=e6de7eaad7f25b361ab712f38e9947d8b01b8d15&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
+curry --base=$IMAGE --worker1:@=worker.sh --help=$HELP
