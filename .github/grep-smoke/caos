@@ -1,0 +1,11 @@
+#!/bin/bash
+# Stands in for the caos command. /src is the session, `layer 1` in it a source tree with the
+# files of /layer 1, and that has another one, inner: `get` leaves their raw commits, as caos does.
+case "$1" in
+  kind) case "$2" in */'layer 1' | */inner) echo commit ;; *) echo blob ;; esac ;;
+  hash) case "$2" in */'layer 1' | */inner) basename "$2" ;; *) echo src ;; esac ;;
+  get) ;;
+  resolve) cp -RP "/$2" "$4"; chmod -R a-w "$4" ;;
+  put) cp -RP "$2" "$3" ;;
+  *) echo "caos stand-in: unexpected: $*" >&2; exit 2 ;;
+esac
