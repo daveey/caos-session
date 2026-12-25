@@ -57,6 +57,7 @@ job 4 one 'true' ../outside
 job 5 one "$test; ls"
 job 6 one 'sleep 60'
 cp -R jobs/1 cas/args
+printf 0123456789abcdef > cas/args/builder
 echo 'worker:x:1000:1000::/tmp:/bin/bash' > passwd
 chmod -R a+rwX .
 
@@ -70,7 +71,7 @@ in_image() {
 }
 
 in_image "$1" bash worker.sh
-grep -qx -- '--affinity=smoke/build' cas/request
+grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
 for n in 1 2 3 4 5 6; do

@@ -57,6 +57,9 @@ forward=()
 for arg in cwd request-id; do
   if [ -e "/cas/args/$arg" ]; then forward+=("--$arg:@=/cas/args/$arg"); fi
 done
-request="$(caos prepare-request --base:@=/cas/args/builder "--affinity=$repo/$lane" \
+# The builder's hash is part of the name, so that a new version of this tool starts a
+# builder of its own instead of going to one that still runs the old builder.py.
+version="$(caos hash /cas/args/builder)"
+request="$(caos prepare-request --base:@=/cas/args/builder "--affinity=$repo/$lane/${version:0:12}" \
   --root:@=/cas/args/root --cmd:@=/cas/args/cmd "${forward[@]}")"
 caos run-request-then "$request"
