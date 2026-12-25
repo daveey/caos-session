@@ -6,6 +6,8 @@ name: linux-dev
 on:
   pull_request:
     paths:
+      # It tells sessions which programs the tools carry.
+      - "AGENTS.md"
       - "caos-tools/linux-dev/**"
       - "caos-tools/grep/**"
       - ".github/linux-dev-smoke/**"
