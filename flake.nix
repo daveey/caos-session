@@ -12,7 +12,7 @@
     # `.caos-expr` to match: `std/flake-input-loader` refuses to evaluate a tree
     # whose expression and lockfile disagree, naming both revisions, so this
     # cannot drift silently.
-    caos.url = "github:softmax-universe/caos/01e8129b622ef4a18b0fd3df87d7366bd106c8ec";
+    caos.url = "github:softmax-universe/caos/8cd18145811c7c4f6039a68cd11eae85cbc20356";
   };
 
   # Nothing is built from here. The flake exists so the pin has somewhere to
