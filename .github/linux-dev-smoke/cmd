@@ -1,0 +1,8 @@
+set -e
+python3 -c 'import pytest, yaml, httpx, pydantic'
+for t in uv ruff node npm git rg jq curl sqlite3; do "$t" --version > /dev/null; done
+initdb -D /tmp/pg -U postgres > /dev/null
+pg_ctl -D /tmp/pg -w -o "-k /tmp -c listen_addresses=" -l /tmp/pg.log start > /dev/null
+echo "postgres says $(psql -h /tmp -U postgres -tAc 'select 6*7')"
+pg_ctl -D /tmp/pg -w stop > /dev/null
+echo changed > file
