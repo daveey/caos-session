@@ -99,12 +99,29 @@
           };
           fonts = pkgs.makeFontsConf {
             fontDirectories = [
-              pkgs.dejavu_fonts
+              pkgs.dejavu_fonts.minimal
               pkgs.liberation_ttf
               pkgs.noto-fonts-color-emoji
               pkgs.wqy_zenhei
             ];
           };
+          # Liberation has the widths of Arial, Times and Courier, so pages wrap as they do on
+          # a Mac. The usual first choice, DejaVu, is wider. conf.d has the names that
+          # Liberation stands in for.
+          fontsLikeMac = pkgs.writeText "fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <match><test name="family"><string>sans-serif</string><string>sans</string></test>
+                <edit name="family" mode="prepend" binding="strong"><string>Liberation Sans</string></edit></match>
+              <match><test name="family"><string>serif</string></test>
+                <edit name="family" mode="prepend" binding="strong"><string>Liberation Serif</string></edit></match>
+              <match><test name="family"><string>monospace</string></test>
+                <edit name="family" mode="prepend" binding="strong"><string>Liberation Mono</string></edit></match>
+              <include>${fonts}</include>
+              <include>${pkgs.fontconfig.out}/etc/fonts/conf.d</include>
+            </fontconfig>
+          '';
           workerRoot = pkgs.runCommand "linux-dev-worker-root" { } ''
             mkdir -p $out
             install -m 755 ${./worker} $out/worker
@@ -124,7 +141,7 @@
             mkdir -p "$libraries" "$out/etc/fonts"
             ln -s ${loaderLibraries}/lib/* "$libraries/"
             ln -s ${loader} "$libraries/ld.so"
-            ln -s ${fonts} "$out/etc/fonts/fonts.conf"
+            ln -s ${fontsLikeMac} "$out/etc/fonts/fonts.conf"
           '';
           # Tests and programs start others by their usual Linux paths, such as
           # /usr/bin/env, /usr/bin/python3 and /usr/bin/install.
