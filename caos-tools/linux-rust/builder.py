@@ -178,7 +178,7 @@ def prepare_rustup(cwd):
     # Once per container: a second install could bring a newer version and empty the cache.
     installed = BASE / "default-toolchain"
     if not named and not installed.exists():
-        parts = ["--component", "clippy", "--component", "rustfmt"]
+        parts = ["-c", "clippy", "-c", "rustfmt", "-t", "wasm32-wasip1"]
         commands += [
             ["rustup", "toolchain", "install", "stable", *parts],
             ["rustup", "default", "stable"],
