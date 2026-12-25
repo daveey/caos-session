@@ -31,6 +31,6 @@ await browser.close();
 JS
 node page.mjs headless
 xvfb-run -a node page.mjs window
-env -i PATH="$PATH" HOME=/nowhere "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom 'data:text/html,<p>own browser says 42' 2> /tmp/chromium.log || { status=$?; tail -n 30 /tmp/chromium.log >&2; exit "$status"; }
+env -i PATH="$PATH" HOME=/tmp/web "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom 'data:text/html,<p>own browser says 42' 2> /tmp/chromium.log || { status=$?; tail -n 30 /tmp/chromium.log >&2; exit "$status"; }
 cd - > /dev/null
 echo changed > file
