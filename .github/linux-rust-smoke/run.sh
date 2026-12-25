@@ -50,7 +50,7 @@ job() { # <n> <tree> <cmd> [cwd]
   if [ -n "${4:-}" ]; then printf %s "$4" > "jobs/$1/cwd"; fi
 }
 test='cargo test -- --nocapture'
-job 1 one "$test && cargo clippy --version && touch new.log && echo new > new-file"
+job 1 one "ulimit -n && $test && cargo clippy --version && touch new.log && echo new > new-file"
 job 2 one "$test"
 job 3 two "$test; ls"
 job 4 one 'true' ../outside
@@ -63,7 +63,7 @@ chmod -R a+rwX .
 in_image() {
   # DOCKER_ARGS: for a machine that reaches the network only through a proxy.
   # shellcheck disable=SC2086
-  docker run --rm ${DOCKER_ARGS:-} --user 1000:1000 --tmpfs /tmp:mode=1777,exec -e PATH=/smoke:/bin \
+  docker run --rm ${DOCKER_ARGS:-} --user 1000:1000 --ulimit nofile=1024:4096 --tmpfs /tmp:mode=1777,exec -e PATH=/smoke:/bin \
     -e LINUX_RUST_TIMEOUT=20 -v "$here:/smoke:ro" -v "$tool:/tool:ro" \
     -v "$work/passwd:/etc/passwd:ro" -v "$work/src:/src:ro" -v "$work/jobs:/jobs:ro" \
     -v "$work/cas:/cas" --entrypoint "/bin/$2" "$1" "/tool/$3"
@@ -80,6 +80,7 @@ done
 lacks() { if says "$@"; then echo "call $1 must not say '$2'"; return 1; fi; }
 says() { grep -Eq -- "$2" "cas/done/$1/stdout"; }
 says 1 '^exit: 0$'
+says 1 '^4096$'
 says 1 '^answer 42$'
 says 1 'empty target/'
 [ "$(cat cas/new-tree-1/new-file)" = new ]

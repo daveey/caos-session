@@ -8,6 +8,7 @@ whose content differs from its own tree.
 
 import filecmp
 import os
+import resource
 import shutil
 import signal
 import stat
@@ -248,6 +249,9 @@ def call(number, result):
 
 
 def main():
+    # Containers start with 1,024 open files, too few for cogorad's tests.
+    _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(most, 65536), most))
     BASE.mkdir(parents=True, exist_ok=True)
     number = 0
     while True:
