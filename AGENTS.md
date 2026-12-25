@@ -186,10 +186,11 @@ reads the index of every std tool. The std tools you will want most:
   read, write or search: the tools above do those with nothing to declare.
   A result too long to return is saved in the session as `tool-results/<id>.txt`.
   To compute over it, pass the folder as `root` and the bare file name in both
-  `cmd` and `paths`: `{"root": "tool-results", "cmd": "grep -o
-  '\"title\":\"[^\"]*\"' <id>.txt | head", "paths": ["<id>.txt"]}`. The hash
-  that the notice gives is for `caos-std/read`: `bash-tool` refuses it as `root`,
-  and `caos-tools/linux-dev` accepts neither the hash nor `tool-results`.
+  `cmd` and `paths`:
+  `{"root": "tool-results", "cmd": "grep -o 'error.*' <id>.txt | head", "paths": ["<id>.txt"]}`.
+  The hash that the notice gives is for `caos-std/read`: `bash-tool` refuses it
+  as `root`, and `caos-tools/linux-dev` accepts neither the hash nor
+  `tool-results`.
 - `caos-std/create-squashed-stack` — squash a stack to one commit per layer,
   for publishing.
 - `caos-std/github` — one GitHub API call (`method`, `path`, optional JSON
