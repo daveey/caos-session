@@ -10,4 +10,27 @@ uv venv -q /tmp/venv
 uv pip install -q --python /tmp/venv/bin/python ruff==0.8.4 nodejs-wheel-binaries==22.12.0
 /tmp/venv/bin/ruff --version
 /tmp/venv/lib/python3.12/site-packages/nodejs_wheel/bin/node -e 'console.log("ready-made node says " + 6 * 7)'
+# Compiled parts of a PyPI package in the image's own Python.
+uv pip install -q --python /tmp/venv/bin/python numpy==2.4.0
+/tmp/venv/bin/python -c 'import numpy; print("numpy says", int(numpy.dot([6], [7])))'
+ffmpeg -v error -f lavfi -i sine=duration=1 /tmp/tone.mp3
+echo "ffmpeg wrote $(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 /tmp/tone.mp3)"
+# Playwright's own Chromium: started by Playwright, by a program with an environment of its
+# own, and with a window.
+mkdir /tmp/web && cd /tmp/web
+npm install --silent --no-save playwright@1.65.2 > /dev/null
+npx playwright install chromium > /dev/null
+cat > page.mjs <<'JS'
+import {chromium} from 'playwright';
+const headless = process.argv[2] === 'headless';
+const browser = await chromium.launch({headless});
+const page = await browser.newPage();
+await page.setContent('<p id=a>6</p>');
+console.log(headless ? 'headless' : 'window', 'browser says', await page.evaluate(() => document.querySelector('#a').textContent * 7));
+await browser.close();
+JS
+node page.mjs headless
+xvfb-run -a node page.mjs window
+env -i PATH="$PATH" HOME=/nowhere "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom 'data:text/html,<p>own browser says 42' 2> /dev/null
+cd - > /dev/null
 echo changed > file

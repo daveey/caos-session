@@ -1,7 +1,8 @@
 HELP=<<END
-Run a Linux development/test command (`sh -c`, bounded 300s timeout) with Python 3.12 (`pytest`, `uv`, `ruff`, `pyyaml`, `httpx`, `pydantic`), Node.js 22 (`node`, `npm`, `npx`), `git`, `rg`, `jq`, `curl`, `sed`, `awk`, `patch`, `make`, `sqlite3` and PostgreSQL 17 (`initdb`, `pg_ctl`, `postgres`, `psql` on `PATH`; don't download it; start it with `pg_ctl -o "-k /tmp"`) over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`). Newly created `.gitignore`-matched build artifacts (`.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`) are automatically stripped before committing the resulting tree back to the session.
+Run a Linux development/test command (`sh -c`, 300s timeout, up to 1500s with `timeout`) with Python 3.12 (`pytest`, `uv`, `ruff`, `pyyaml`, `httpx`, `pydantic`), Node.js 22 (`node`, `npm`, `npx`; the libraries of Playwright's Chromium), `git`, `rg`, `jq`, `curl`, `sed`, `awk`, `patch`, `make`, `sqlite3` and PostgreSQL 17 (`initdb`, `pg_ctl`, `postgres`, `psql` on `PATH`; don't download it; start it with `pg_ctl -o "-k /tmp"`), `ffmpeg` and `xvfb-run` over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`). Newly created `.gitignore`-matched build artifacts (`.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`) are automatically stripped before committing the resulting tree back to the session.
 @param cmd Shell command to execute (`sh -c`).
 @param {string} [cwd] Optional relative subdirectory inside `root`.
+@param {string} [timeout] Optional limit for the command in seconds, 1 to 1500 (default 300).
 @writer
 @root
 @request-id

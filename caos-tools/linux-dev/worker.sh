@@ -41,6 +41,16 @@ fi
 caos get "$CAOS_CAS_DIR/args/cmd"
 CMD="$(cat "$CAOS_CAS_DIR/args/cmd")"
 
+# Longer calls ask for it, so that a hanging command frees its place soon.
+TIMEOUT=300
+if [ -e "$CAOS_CAS_DIR/args/timeout" ]; then
+  caos get "$CAOS_CAS_DIR/args/timeout"
+  TIMEOUT="$(cat "$CAOS_CAS_DIR/args/timeout")"
+  if ! [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$TIMEOUT" -gt 1500 ]; then
+    refuse "timeout must be a whole number of seconds from 1 to 1500 (got '$TIMEOUT')"
+  fi
+fi
+
 ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
 caos resolve "$ROOT_HASH" "" "$CAOS_CAS_DIR/resolved-root"
 if [ "$(caos kind "$CAOS_CAS_DIR/resolved-root")" != "tree" ]; then
@@ -83,10 +93,11 @@ OUT_FILE="$TMP_BASE/caos-linux-dev.stdout"
 ERR_FILE="$TMP_BASE/caos-linux-dev.stderr"
 RC_FILE="$TMP_BASE/caos-linux-dev.rc"
 
-python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" <<'PY'
+python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" <<'PY'
 import os, signal, subprocess, sys, threading
 
 run_cwd, cmd, out_path, err_path, rc_path = sys.argv[1:6]
+limit = int(sys.argv[6])
 MAX_BYTES = 100_000
 out_buf = bytearray()
 err_buf = bytearray()
@@ -121,7 +132,7 @@ t_err.start()
 
 timed_out = False
 try:
-    rc = proc.wait(timeout=300.0)
+    rc = proc.wait(timeout=limit)
 except subprocess.TimeoutExpired:
     timed_out = True
     rc = 124
@@ -134,7 +145,10 @@ except subprocess.TimeoutExpired:
 t_out.join(timeout=2.0)
 t_err.join(timeout=2.0)
 if timed_out:
-    err_buf.extend(b"\n[caos-tools/linux-dev: command timed out after 300s]\n")
+    err_buf.extend(
+        f"\n[caos-tools/linux-dev: command timed out after {limit}s; "
+        "`timeout` allows up to 1500]\n".encode()
+    )
 
 with open(out_path, "wb") as f:
     f.write(bytes(out_buf[-MAX_BYTES:]))
