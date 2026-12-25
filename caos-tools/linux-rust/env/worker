@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+caos get /cas/args/worker1
+exec python3 /cas/args/worker1

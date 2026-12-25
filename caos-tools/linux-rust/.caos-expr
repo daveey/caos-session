@@ -1,0 +1,11 @@
+HELP=<<END
+Run a Rust command (`bash -c`, bounded 1500s timeout) on Linux x86_64 over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`): `cargo` and `rustup` with the toolchain that the repository's `rust-toolchain.toml` names (newest stable without one; `cargo clippy` and `cargo fmt` included), `gcc`, `cmake`, `ninja`, `pkg-config`, `perl`, and the programs of `caos-tools/linux-dev` (Python 3.12, Node.js 22, PostgreSQL 17, `git`, `rg`, `jq`, `curl`). `target/` and downloaded crates stay on the machine between calls on one repository, so later calls build only what changed; leave `CARGO_TARGET_DIR` alone, and don't run `cargo clean`. Calls on one repository run one after the other, `cargo clippy`/`check`/`fmt` apart from the rest. `target/` and other new `.gitignore`-matched files are not saved to the session.
+@param cmd Shell command to execute (`bash -c`), such as `cargo clippy --locked -p <crate>` or `cargo test --locked -p <crate>`.
+@param {string} [cwd] Optional relative subdirectory inside `root`.
+@writer
+@root
+@request-id
+END
+IMAGE=run --base:@@=github:softmax-universe/daveey-caos?rev=e6de7eaad7f25b361ab712f38e9947d8b01b8d15&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
+BUILDER=curry --base=$IMAGE --worker1:@=builder.py
+curry --base:@@=github:softmax-universe/daveey-caos?rev=e6de7eaad7f25b361ab712f38e9947d8b01b8d15&dir=std/bash --worker1:@=worker.sh --builder=$BUILDER --help=$HELP
