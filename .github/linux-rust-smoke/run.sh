@@ -43,6 +43,11 @@ cp -R src/one/. src/two/
 rm src/two/only-in-one
 echo 'pub const ANSWER: u32 = 43;' > src/two/src/answer.rs
 
+cp -R src/one src/nested
+mkdir -p src/nested/crates/new/src
+printf '[package]\nname = "new"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > src/nested/crates/new/Cargo.toml
+touch src/nested/crates/new/src/lib.rs
+
 job() { # <n> <tree> <cmd> [cwd]
   mkdir "jobs/$1"
   printf %s "$2" > "jobs/$1/root"
@@ -55,7 +60,11 @@ job 2 one "$test; cat /proc/[0-9]*/comm"
 job 3 two "$test; ls"
 job 4 one 'true' ../outside
 job 5 one "$test; ls"
-job 6 one 'sleep 60'
+job 6 nested 'cargo build' crates/new
+job 7 one 'ls; echo x > /tmp/pg; mkdir /tmp/closed; touch /tmp/closed/x; chmod 555 src /tmp/closed; chmod 000 src/answer.rs
+  mkfifo pipe; git config --global a.b leak; echo broken > "$CARGO_HOME/config.toml"; rustup set profile complete; exit 124'
+job 8 two "ls /tmp; git config --global a.b; rustup show profile; $test"
+job 9 one 'sleep 60'
 cp -R jobs/1 cas/args
 printf 0123456789abcdef > cas/args/builder
 echo 'worker:x:1000:1000::/tmp:/bin/bash' > passwd
@@ -74,7 +83,7 @@ in_image "$1" bash worker.sh
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in 1 2 3 4 5 6; do
+for n in 1 2 3 4 5 6 7 8 9; do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -101,4 +110,18 @@ says 4 'cwd must be a relative path'
 [ -e cas/done/4/failed ]
 says 5 '^answer 42$'
 says 5 '^only-in-one$'
-says 6 '^exit: 124$'
+# A folder that only the tree before had is gone, with its target/.
+says 6 '^exit: 0$'
+[ -e cas/new-tree-6/crates/new/Cargo.toml ]
+lacks 7 '^crates$'
+[ ! -e cas/new-tree-7/crates ]
+# What a call leaves closed, special or outside the checkout doesn't reach the next.
+says 7 '^exit: 124$'
+lacks 7 'stopped after'
+[ ! -e cas/new-tree-7/pipe ]
+says 8 '^exit: 0$'
+says 8 '^answer 43$'
+says 8 '^minimal$'
+lacks 8 '^(pg|closed|leak)$'
+says 9 '^exit: 124$'
+says 9 'stopped after 20s'

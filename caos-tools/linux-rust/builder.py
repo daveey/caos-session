@@ -24,11 +24,22 @@ ARGS = CAS / "args"
 BASE = Path("/tmp/linux-rust")
 WORK = BASE / "work"
 TIMEOUT = float(os.environ.get("LINUX_RUST_TIMEOUT", "1500"))
+# For each step of our own: a download that hangs must not block the repository's queue.
+STEP_TIMEOUT = 600
 MAX_OUTPUT = 100_000
 # A machine has 200 GB for up to 8 jobs, images and builds.
 MAX_TARGET_BYTES = 15 * 2**30
 # /cas keeps every tree that a call fetched, and only a new container clears it.
 MAX_CALLS = 100
+# The runner stops this container at CAOS_RESIDENT_MAX_SECS, also in the middle of a call.
+# Two hours are enough for an idle hour in `caos next` and one more call.
+MAX_AGE = float(os.environ.get("CAOS_RESIDENT_MAX_SECS", "43200")) - 7200
+TMP = Path("/tmp")  # HOME too
+CARGO_HOME = Path(os.environ.get("CARGO_HOME", "/tmp/cargo"))
+RUSTUP_HOME = Path(os.environ.get("RUSTUP_HOME", "/tmp/rustup"))
+# What stays there between calls, apart from what lay there before the first one.
+KEEP_IN_TMP = {"linux-rust", "cargo", "rustup", "uv-cache", "npm-cache"}
+KEEP_IN_CARGO_HOME = {"registry", "git", ".global-cache", ".package-cache", ".package-cache-mutate"}
 LEAVE = 10
 PR_SET_CHILD_SUBREAPER = 36
 
@@ -38,7 +49,9 @@ class Refused(Exception):
 
 
 def caos(*args):
-    done = subprocess.run(["caos", *map(str, args)], stdout=subprocess.PIPE, text=True)
+    done = subprocess.run(
+        ["caos", *map(str, args)], stdout=subprocess.PIPE, text=True, timeout=STEP_TIMEOUT
+    )
     if done.returncode:
         raise RuntimeError(f"caos {args[0]} failed with {done.returncode}")
     return done.stdout.strip()
@@ -76,25 +89,16 @@ def same(a, b):
     )
 
 
-def keeps_target(path):
-    """Remove everything under path except cargo's target/ directories."""
-    kept = False
-    for entry in list(path.iterdir()):
-        if is_target(entry) or (is_dir(entry) and keeps_target(entry)):
-            kept = True
-        else:
-            remove(entry)
-    return kept
-
-
 def sync(tree, work):
-    """Make work equal to tree, leaving target/ and files that are already equal alone."""
+    """Make work equal to tree, leaving target/ and files that are already equal alone.
+
+    A folder that tree doesn't have goes with its target/: an empty crates/old would
+    still match a workspace's `crates/*`, and it would get into the saved tree.
+    """
     work.mkdir(parents=True, exist_ok=True)
     wanted = {entry.name for entry in tree.iterdir()}
     for entry in list(work.iterdir()):
-        if entry.name in wanted or is_target(entry):
-            continue
-        if not (is_dir(entry) and keeps_target(entry)):
+        if entry.name not in wanted and not is_target(entry):
             remove(entry)
     for source in tree.iterdir():
         dest = work / source.name
@@ -115,10 +119,15 @@ def sync(tree, work):
 def snapshot(work, tree, result):
     """Copy work without target/ and without ignored files that tree doesn't have."""
 
-    def cargo_targets(folder, names):
-        return [name for name in names if is_target(Path(folder, name)) or name == ".git"]
+    def left_out(folder, names):
+        def storable(path):
+            mode = path.lstat().st_mode
+            return stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
 
-    shutil.copytree(work, result, symlinks=True, ignore=cargo_targets)
+        paths = [Path(folder, name) for name in names]
+        return [p.name for p in paths if p.name == ".git" or is_target(p) or not storable(p)]
+
+    shutil.copytree(work, result, symlinks=True, ignore=left_out)
     with tempfile.TemporaryDirectory(dir=BASE) as git_dir:
         git = ["git", f"--git-dir={git_dir}", f"--work-tree={result}"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -147,6 +156,7 @@ def end_leftovers():
 
 def run(cmd, cwd):
     """Run cmd and return its exit code and the end of its stdout and stderr."""
+    timed_out = False
     process = subprocess.Popen(
         ["/bin/bash", "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
@@ -168,36 +178,67 @@ def run(cmd, cwd):
     try:
         code = process.wait(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
-        code = 124
+        code, timed_out = 124, True
     end_leftovers()
     for reader in readers:
         reader.join(timeout=2)
     out, err = (bytes(tail[-MAX_OUTPUT:]) for tail in tails)
-    if code == 124:
+    if timed_out:
         err += f"\n[caos-tools/linux-rust: stopped after {TIMEOUT:.0f}s]\n".encode()
     return code, out, err
 
 
+def open_up(path):
+    """Undo a command's chmod: what it closed could be neither read nor replaced."""
+    subprocess.run(["chmod", "-R", "u+rwX", path], check=True, timeout=STEP_TIMEOUT)
+
+
+def clean_up(keep_in_tmp):
+    """Remove what the command left outside the checkout, but no crates and toolchains.
+
+    Settings go too, such as ~/.gitconfig, cargo's config.toml and rustup's default.
+    """
+    leftovers = [path for path in TMP.iterdir() if path.name not in keep_in_tmp]
+    if CARGO_HOME.is_dir():
+        leftovers += [p for p in CARGO_HOME.iterdir() if p.name not in KEEP_IN_CARGO_HOME]
+    leftovers.append(RUSTUP_HOME / "settings.toml")
+    for path in leftovers:
+        if is_dir(path):
+            open_up(path)
+        remove(path)
+
+
+def rustup(*args, cwd, check=True):
+    done = subprocess.run(
+        ["rustup", *args], cwd=cwd, check=check, timeout=STEP_TIMEOUT,
+        stdout=subprocess.DEVNULL, stderr=None if check else subprocess.DEVNULL,
+    )
+    return done.returncode == 0
+
+
 def prepare_rustup(cwd):
-    """Give rustup a default toolchain if the repository names none."""
+    """Set rustup up afresh, with clippy and rustfmt for every toolchain."""
+    rustup("set", "profile", "minimal", cwd=cwd)
     named = any(
         (folder / name).is_file()
         for folder in (cwd, *cwd.parents)
         for name in ("rust-toolchain.toml", "rust-toolchain")
     )
-    commands = [["rustup", "set", "profile", "minimal"]]
+    if named:
+        # Without a check: the command itself reports a toolchain that doesn't work.
+        if not rustup("which", "cargo", cwd=cwd, check=False):
+            rustup("toolchain", "install", cwd=cwd, check=False)
+        for program, component in (("cargo-clippy", "clippy"), ("rustfmt", "rustfmt")):
+            if not rustup("which", program, cwd=cwd, check=False):
+                rustup("component", "add", component, cwd=cwd, check=False)
+        return
     # Once per container: a second install could bring a newer version and empty the cache.
     installed = BASE / "default-toolchain"
-    if not named and not installed.exists():
+    if not installed.exists():
         parts = ["-c", "clippy", "-c", "rustfmt", "-t", "wasm32-wasip1"]
-        commands += [
-            ["rustup", "toolchain", "install", "stable", *parts],
-            ["rustup", "default", "stable"],
-        ]
-    for command in commands:
-        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-    if not named:
+        rustup("toolchain", "install", "stable", *parts, cwd=cwd)
         installed.touch()
+    rustup("default", "stable", cwd=cwd)
 
 
 def target_bytes():
@@ -208,7 +249,7 @@ def target_bytes():
     return total
 
 
-def call(number, result):
+def call(number, result, keep_in_tmp):
     laps, last = [], time.monotonic()
 
     def lap(name):
@@ -240,6 +281,8 @@ def call(number, result):
     lap("toolchain")
 
     code, out, err = run(cmd, WORK / cwd)
+    open_up(WORK)
+    clean_up(keep_in_tmp)
     lap("command")
 
     saved = BASE / "saved"
@@ -265,6 +308,8 @@ def main():
     if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
         raise SystemExit("cannot become the parent of orphaned processes")
     BASE.mkdir(parents=True, exist_ok=True)
+    keep_in_tmp = KEEP_IN_TMP | {path.name for path in TMP.iterdir()}
+    started = time.monotonic()
     number = 0
     while True:
         number += 1
@@ -272,12 +317,12 @@ def main():
         remove(result)
         result.mkdir()
         try:
-            call(number, result)
+            call(number, result, keep_in_tmp)
         except Refused as why:
             (result / "stdout").write_text(f"caos-tools/linux-rust: {why}\n")
             (result / "failed").write_text("refused\n")
         caos("put", result, CAS / "out")
-        if number >= MAX_CALLS:
+        if number >= MAX_CALLS or time.monotonic() - started > MAX_AGE:
             return
         status = subprocess.run(["caos", "next"]).returncode
         if status == LEAVE:
