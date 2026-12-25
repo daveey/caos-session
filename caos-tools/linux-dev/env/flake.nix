@@ -40,6 +40,7 @@
             pkgs.curl
             pkgs.cacert
             pkgs.sqlite
+            pkgs.postgresql_17
             pkgs.procps
             pkgs.which
             pkgs.gzip
