@@ -203,6 +203,10 @@ def clean_up(keep_in_tmp):
         leftovers += [p for p in CARGO_HOME.iterdir() if p.name not in KEEP_IN_CARGO_HOME]
     leftovers.append(RUSTUP_HOME / "settings.toml")
     for path in leftovers:
+        # The command runs as our user. What others own, such as the caos command's
+        # /tmp/caos-timings.log, is not its leftover.
+        if not os.path.lexists(path) or path.lstat().st_uid != os.geteuid():
+            continue
         if is_dir(path):
             open_up(path)
         remove(path)
