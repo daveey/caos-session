@@ -19,6 +19,38 @@
             ps.httpx
             ps.pydantic
           ]);
+          programs = [
+            pkgs.bash
+            pkgs.coreutils
+            pkgs.diffutils
+            pkgs.gnugrep
+            pkgs.gnused
+            pkgs.gawk
+            pkgs.gnupatch
+            pkgs.gnumake
+            pkgs.findutils
+            pkgs.ripgrep
+            pkgs.jq
+            pkgs.git
+            pkgs.curl
+            pkgs.sqlite
+            pkgs.postgresql_17
+            pkgs.procps
+            pkgs.which
+            pkgs.gzip
+            pkgs.gnutar
+            pyEnv
+            pkgs.uv
+            pkgs.ruff
+            pkgs.nodejs_22
+            # rustup, not a fixed toolchain: every repository names its own.
+            pkgs.rustup
+            pkgs.stdenv.cc
+            pkgs.cmake
+            pkgs.ninja
+            pkgs.perl
+            pkgs.pkg-config
+          ];
           workerRoot = pkgs.runCommand "linux-rust-worker-root" { } ''
             mkdir -p $out
             install -m 755 ${./worker} $out/worker
@@ -35,10 +67,13 @@
             mkdir -p "$out/$(dirname ${usualLoader})"
             ln -s ${pkgs.nix-ld}/libexec/nix-ld "$out${usualLoader}"
           '';
-          # Tests start Python by its usual Linux path.
-          pythonLink = pkgs.runCommand "linux-rust-usr-bin-python3" { } ''
+          # Tests and programs start others by their usual Linux paths, such as
+          # /usr/bin/env, /usr/bin/python3 and /usr/bin/install.
+          usrBin = pkgs.runCommand "linux-rust-usr-bin" { } ''
             mkdir -p $out/usr/bin
-            ln -s ${pyEnv}/bin/python3 $out/usr/bin/python3
+            for program in ${pkgs.lib.concatMapStringsSep " " (p: "${pkgs.lib.getBin p}/bin/*") programs}; do
+              ln -sfn "/bin/''${program##*/}" $out/usr/bin/
+            done
           '';
         in
         pkgs.dockerTools.buildLayeredImage {
@@ -47,41 +82,10 @@
           contents = [
             workerRoot
             loaderRoot
-            pkgs.bash
-            pkgs.coreutils
-            pkgs.diffutils
-            pkgs.gnugrep
-            pkgs.gnused
-            pkgs.gawk
-            pkgs.gnupatch
-            pkgs.gnumake
-            pkgs.findutils
-            pkgs.ripgrep
-            pkgs.jq
-            pkgs.git
-            pkgs.curl
+            usrBin
             pkgs.cacert
-            pkgs.sqlite
-            pkgs.postgresql_17
-            pkgs.procps
-            pkgs.which
-            pkgs.gzip
-            pkgs.gnutar
-            pyEnv
-            pkgs.uv
-            pkgs.ruff
-            pkgs.nodejs_22
-            # Tests start scripts by `#!/usr/bin/env`.
-            pkgs.dockerTools.usrBinEnv
-            pythonLink
-            # rustup, not a fixed toolchain: every repository names its own.
-            pkgs.rustup
-            pkgs.stdenv.cc
-            pkgs.cmake
-            pkgs.ninja
-            pkgs.perl
-            pkgs.pkg-config
-          ];
+          ]
+          ++ programs;
           config = {
             Env = [
               "PATH=/bin"
