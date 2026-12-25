@@ -35,6 +35,11 @@
             mkdir -p "$out/$(dirname ${usualLoader})"
             ln -s ${pkgs.nix-ld}/libexec/nix-ld "$out${usualLoader}"
           '';
+          # Tests start Python by its usual Linux path.
+          pythonLink = pkgs.runCommand "linux-rust-usr-bin-python3" { } ''
+            mkdir -p $out/usr/bin
+            ln -s ${pyEnv}/bin/python3 $out/usr/bin/python3
+          '';
         in
         pkgs.dockerTools.buildLayeredImage {
           name = "linux-rust";
@@ -68,6 +73,7 @@
             pkgs.nodejs_22
             # Tests start scripts by `#!/usr/bin/env`.
             pkgs.dockerTools.usrBinEnv
+            pythonLink
             # rustup, not a fixed toolchain: every repository names its own.
             pkgs.rustup
             pkgs.stdenv.cc
