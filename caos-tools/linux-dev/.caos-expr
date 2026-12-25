@@ -6,5 +6,5 @@ Run a Linux development/test command (`sh -c`, bounded 300s timeout) with Python
 @root
 @request-id
 END
-IMAGE=run --base:@@=github:softmax-universe/caos?rev=8cd18145811c7c4f6039a68cd11eae85cbc20356&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
+IMAGE=run --base:@@=github:softmax-universe/daveey-caos?rev=b3ee0fb3c39a1dc759203607f8d3fbc377045e95&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
 curry --base=$IMAGE --worker1:@=worker.sh --help=$HELP

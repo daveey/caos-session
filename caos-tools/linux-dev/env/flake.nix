@@ -3,7 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    caos.url = "github:softmax-universe/caos/8cd18145811c7c4f6039a68cd11eae85cbc20356";
+    caos.url = "github:softmax-universe/daveey-caos/b3ee0fb3c39a1dc759203607f8d3fbc377045e95";
   };
 
   outputs =
