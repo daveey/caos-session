@@ -185,12 +185,15 @@ reads the index of every std tool. The std tools you will want most:
   again. New files need no `paths`. Do not use it for copy, move, delete,
   read, write or search: the tools above do those with nothing to declare.
   A result too long to return is saved in the session as `tool-results/<id>.txt`.
-  To compute over it, pass the folder as `root` and the bare file name in both
-  `cmd` and `paths`:
-  `{"root": "tool-results", "cmd": "grep -o 'error.*' <id>.txt | head", "paths": ["<id>.txt"]}`.
-  The hash that the notice gives is for `caos-std/read`: `bash-tool` refuses it
-  as `root`, and `caos-tools/linux-dev` accepts neither the hash nor
-  `tool-results`.
+  Page through it with `caos-std/read`
+  (`{"root": "tool-results/<id>.txt", "offset": 1, "limit": 200}`; `file-path`,
+  which the notice names, is not an argument) and search it with
+  `caos-tools/grep` and the same `root`. To compute over it, pass the folder as
+  `root` and the bare file name in both `cmd` and `paths`:
+  `{"root": "tool-results", "cmd": "grep -o 'error[^,]*' <id>.txt | sort | uniq -c | head", "paths": ["<id>.txt"]}`.
+  There is no `jq`, `awk` or Python for these files: `bash-tool` refuses the
+  notice's hash as `root`, and `caos-tools/linux-dev` accepts neither the hash
+  nor `tool-results`.
 - `caos-std/create-squashed-stack` — squash a stack to one commit per layer,
   for publishing.
 - `caos-std/github` — one GitHub API call (`method`, `path`, optional JSON
