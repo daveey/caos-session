@@ -71,7 +71,6 @@ in_image() {
 
 in_image "$1" bash worker.sh
 grep -qx -- '--affinity=smoke/build' cas/request
-rm -rf cas/tree
 in_image "$1" python3 builder.py
 
 for n in 1 2 3 4 5 6; do
