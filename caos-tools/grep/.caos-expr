@@ -1,0 +1,7 @@
+HELP=<<END
+Search with a regular expression (Rust regex syntax, line-based). `root` is what to search: a file, a directory or a source tree in the session (`.` for all of it), or `<hash>[/<path>]` for one that is not in the session, such as an evaluated caos-std/. Returns matches as `path:linenum:line`, paths relative to root. Output is cut at 100KB, long lines at 1000 bytes. Use this instead of `caos-std/grep`, which starts several containers for every directory it searches; this one starts one in all.
+@param pattern The regular expression to search for.
+@root
+END
+IMAGE=run --base:@@=github:softmax-universe/caos?rev=01e8129b622ef4a18b0fd3df87d7366bd106c8ec&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
+curry --base=$IMAGE --worker1:@=worker.sh --help=$HELP
