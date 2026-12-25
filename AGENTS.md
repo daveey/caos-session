@@ -161,15 +161,23 @@ reads the index of every std tool. The std tools you will want most:
   "Every change goes out as a stack").
 - `caos-std/stack-merge-to-master` — merge a reviewed stack's PRs, bottom
   to top, when the user asks you to merge.
-- `caos-std/ci-status` — what CI says about a branch or a layer.
+- `caos-std/ci-status` — what CI says about a branch or a layer. `root` is the
+  stack directory, not a layer, and `branch` is required: `{"root":
+  "sources/<repo>", "branch": "<branch, commit or layer name>"}`. Without a
+  stack: `{"root": ".", "repository": "https://github.com/<owner>/<repo>.git",
+  "branch": "..."}`. If the stack was published with `branch-prefix`, pass the
+  same one.
 - `caos-std/publish-source` — low level: push one commit to one branch, with
   no PR. `stack-publish` uses it for you. It is not how you publish a change.
 - `caos-std/log` / `caos-std/show` / `caos-std/diff` — a source tree's git
   history. There is no `git` in the shell; these are how you see history and
   changes.
 - `caos-std/bash-tool` — `sh -c`, for computing something over content (count,
-  sort, `diff -r`, run a script). It runs over a scratch copy of the
-  conversation tree, which is **lazy**: list in `paths` every existing file or
+  sort, `diff -r`, run a script). `root` (a directory in the session, or `.`)
+  and `cmd` (not `command`) are required, and `paths` and `cwd` are relative to
+  `root`: `{"root": "sources/<repo>/01-change", "cmd": "wc -l README.md",
+  "paths": ["README.md"]}`. It runs over a scratch copy of
+  `root`, which is **lazy**: list in `paths` every existing file or
   directory the command reads, edits or copies (a directory brings everything
   under it). A path you leave out is a placeholder, and the command says
   `Permission denied` or `Not a directory`, or, worse, `grep -r` and `find`
@@ -245,9 +253,9 @@ is specific to one project.
 
 ## Linux Dev & Native macOS / Paired-iPhone Host Tools (`caos-tools/*`)
 
-In addition to minimal `caos-std/bash-tool` (bash, coreutils, `diff`, `grep`, `sed`, `find`, `tar`, `gzip`; no `jq`, `awk`, `git` or Python: use `caos-tools/linux-dev` for those), this session provides pre-baked Linux and Apple Silicon macOS tools under `caos-tools/`:
+In addition to minimal `caos-std/bash-tool` (bash, coreutils, `diff`, `grep`, `sed`, `find`, `tar`, `gzip`; no `git`, and no `jq`, `awk` or Python: use `caos-tools/linux-dev` for those three), this session provides pre-baked Linux and Apple Silicon macOS tools under `caos-tools/`:
 - `caos-tools/grep`: Searches with a regular expression (`root`, `pattern`), like `caos-std/grep` and with the same output, in one container. Use it for every search: `caos-std/grep` starts several containers for each directory it searches, hundreds for a large repository. A narrower `root` is still faster, because every file under it is fetched.
-- `caos-tools/linux-dev`: Runs `cmd` (`sh -c`, 300s bounded timeout) in a hermetic Linux container bundling Python 3.12 (`pytest`, `uv`, `ruff`, `pyyaml`, `httpx`, `pydantic`), Node.js 22 (`node`, `npm`, `npx`), `git`, `rg`, `jq`, `curl`, `sed`, `awk`, `patch`, `make`, `sqlite3` and PostgreSQL 17 (`initdb`, `pg_ctl`, `postgres`, `psql` on `PATH`; tests that need it find it there, so don't download one; start it by hand with `pg_ctl -o "-k /tmp"`) over `root="sources/<repo>/<layer>"` (optional `cwd`). Newly created `.gitignore`-matched build artifacts (`.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`) are stripped automatically before saving the updated tree. Use this whenever an imported Linux repository does not define its own `caos-tools/*-test`.
+- `caos-tools/linux-dev`: Runs `cmd` (`sh -c`, 300s bounded timeout) in a hermetic Linux container bundling Python 3.12 (`pytest`, `uv`, `ruff`, `pyyaml`, `httpx`, `pydantic`), Node.js 22 (`node`, `npm`, `npx`), `git`, `rg`, `jq`, `curl`, `sed`, `awk`, `patch`, `make`, `sqlite3` and PostgreSQL 17 (`initdb`, `pg_ctl`, `postgres`, `psql` on `PATH`; tests that need it find it there, so don't download one; start it by hand with `pg_ctl -o "-k /tmp"`) over `root="sources/<repo>/<layer>"` (a layer, not `sources/<repo>`; optional `cwd`). The files come without `.git`, so git commands that need a repository fail there: use `caos-std/log`, `caos-std/show` and `caos-std/diff` (by default only the last edit; for a layer's whole change set `against` to the layer below it, `sources/<repo>/00-base` for the first). If a test needs a repository, run `git init` at the layer's top, not in a subdirectory, and set `git config --global user.name t` and `user.email t@t` before a commit. Newly created `.gitignore`-matched build artifacts (`.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`) are stripped automatically before saving the updated tree. Use this whenever an imported Linux repository does not define its own `caos-tools/*-test`.
 - `caos-tools/macos-xcode`: Runs `cmd` (`sh -c`) natively on the dedicated Apple Silicon Mac Mini (`Xcode`, `swift`, `xcrun simctl`, `cargo`, Homebrew). SwiftPM goes here too: `swift build`, `swift test --filter <Name>`. Always pass `root="sources/<repo>/<layer>"` (an imported source-tree commit layer), `-derivedDataPath "$CAOS_DERIVED_DATA"` to `xcodebuild`, and `--set "$CAOS_SIM_SET"` to `xcrun simctl`.
 - `caos-tools/macos-gui`: Runs `cmd` (`sh -c`, 300s bounded timeout) serialized 1-at-a-time in the Mac Mini Aqua GUI session (`caos-ax status|open-url|windows|move-window|tree|press`, `screencapture`, `osascript`, desktop app UI testing) over `root="sources/<repo>/<layer>"`.
 - `caos-tools/macos-iphone-paired`: Runs `cmd` (`sh -c`, 300s bounded timeout) serialized 1-at-a-time on the MacBook Pro connected to the paired physical iPhone (`xcrun devicectl`) over `root="sources/<repo>/<layer>"` (available only on `device:iphone-paired` runs).
