@@ -7,6 +7,18 @@ RES="$TMP_BASE/caos-linux-dev-result"
 rm -rf "$RES"
 mkdir -p "$RES"
 
+# Seconds since the last call, for the timing line: a slow call says where its
+# time went (reading the tree, the command itself, or writing the result).
+now_ms() { local ns; ns="$(date +%s%N)"; printf '%s' "$((ns / 1000000))"; }
+LAP_MS="$(now_ms)"
+lap() {
+  local now ms
+  now="$(now_ms)"
+  ms=$((now - LAP_MS))
+  LAP_MS="$now"
+  printf -v "$1" '%d.%ds' "$((ms / 1000))" "$((ms % 1000 / 100))"
+}
+
 refuse() {
   printf '%s\n' "$1" > "$RES/stdout"
   printf 'refused\n' > "$RES/failed"
@@ -35,6 +47,7 @@ if [ "$(caos kind "$CAOS_CAS_DIR/resolved-root")" != "tree" ]; then
   refuse "resolved root is not a directory tree"
 fi
 caos get -r "$CAOS_CAS_DIR/resolved-root"
+lap T_FETCH
 
 WORK="$TMP_BASE/caos-linux-dev-work"
 rm -rf "$WORK"
@@ -65,6 +78,7 @@ if [ -e "$CAOS_CAS_DIR/args/cwd" ]; then
   esac
 fi
 
+lap T_COPY
 OUT_FILE="$TMP_BASE/caos-linux-dev.stdout"
 ERR_FILE="$TMP_BASE/caos-linux-dev.stderr"
 RC_FILE="$TMP_BASE/caos-linux-dev.rc"
@@ -131,6 +145,7 @@ with open(rc_path, "w") as f:
 PY
 
 RC="$(cat "$RC_FILE")"
+lap T_COMMAND
 
 # Strip .git and newly created .gitignore-matched build outputs (.venv/,
 # node_modules/, __pycache__/, .pytest_cache/, .ruff_cache/) that did not exist
@@ -168,14 +183,17 @@ PY
   rm -rf "$CLEAN_GIT"
 fi
 
+lap T_CLEAN
 caos put "$WORK" "$CAOS_CAS_DIR/newtree"
+lap T_SAVE
 
 {
   printf 'exit: %s\nstdout:\n' "$RC"
   cat "$OUT_FILE"
   printf '\nstderr:\n'
   cat "$ERR_FILE"
-  printf '\n'
+  printf '\ntiming: fetch %s, copy %s, command %s, clean %s, save %s\n' \
+    "$T_FETCH" "$T_COPY" "$T_COMMAND" "$T_CLEAN" "$T_SAVE"
 } > "$RES/stdout"
 
 ln -s "$CAOS_CAS_DIR/newtree" "$RES/root"
