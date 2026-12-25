@@ -6,6 +6,7 @@ build it again, so the checkout stays at one path, and a call replaces only the 
 whose content differs from its own tree.
 """
 
+import ctypes
 import filecmp
 import os
 import resource
@@ -29,6 +30,7 @@ MAX_TARGET_BYTES = 15 * 2**30
 # /cas keeps every tree that a call fetched, and only a new container clears it.
 MAX_CALLS = 100
 LEAVE = 10
+PR_SET_CHILD_SUBREAPER = 36
 
 
 class Refused(Exception):
@@ -130,6 +132,19 @@ def snapshot(work, tree, result):
             remove(result / name)
 
 
+def end_leftovers():
+    """End what the command left running: it must not reach into the next call.
+
+    A daemon can leave its process group, but main() makes this process the parent of
+    every orphan below it.
+    """
+    children = Path(f"/proc/self/task/{os.getpid()}/children")
+    while pids := children.read_text().split():
+        for pid in map(int, pids):
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+
+
 def run(cmd, cwd):
     """Run cmd and return its exit code and the end of its stdout and stderr."""
     process = subprocess.Popen(
@@ -154,12 +169,7 @@ def run(cmd, cwd):
         code = process.wait(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         code = 124
-    # What the command left running must not reach into the next call.
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait()
+    end_leftovers()
     for reader in readers:
         reader.join(timeout=2)
     out, err = (bytes(tail[-MAX_OUTPUT:]) for tail in tails)
@@ -252,6 +262,8 @@ def main():
     # Containers start with 1,024 open files, too few for cogorad's tests.
     _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(most, 65536), most))
+    if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise SystemExit("cannot become the parent of orphaned processes")
     BASE.mkdir(parents=True, exist_ok=True)
     number = 0
     while True:

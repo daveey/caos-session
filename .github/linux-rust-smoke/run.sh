@@ -50,8 +50,8 @@ job() { # <n> <tree> <cmd> [cwd]
   if [ -n "${4:-}" ]; then printf %s "$4" > "jobs/$1/cwd"; fi
 }
 test='cargo test -- --nocapture'
-job 1 one "ulimit -n && $test && cargo clippy --version && touch new.log && echo new > new-file"
-job 2 one "$test"
+job 1 one "(setsid sleep 1000 &) && ulimit -n && $test && cargo clippy --version && touch new.log && echo new > new-file"
+job 2 one "$test; cat /proc/[0-9]*/comm"
 job 3 two "$test; ls"
 job 4 one 'true' ../outside
 job 5 one "$test; ls"
@@ -91,6 +91,9 @@ says 1 'empty target/'
 says 2 '^answer 42$'
 says 2 'warm target/'
 lacks 2 'Compiling'
+# What a command left running ends with its call.
+says 2 '^python3'
+lacks 2 '^sleep$'
 # Another tree, and back: what differs is compiled again, and no file is left over.
 says 3 '^answer 43$'
 lacks 3 '^(only-in-one|new-file)$'
