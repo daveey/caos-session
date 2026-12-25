@@ -33,6 +33,10 @@
             pkgs.coreutils
             pkgs.diffutils
             pkgs.gnugrep
+            pkgs.gnused
+            pkgs.gawk
+            pkgs.gnupatch
+            pkgs.gnumake
             pkgs.findutils
             pkgs.ripgrep
             pkgs.jq
