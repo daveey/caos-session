@@ -172,6 +172,8 @@
               # Compiled parts of PyPI packages (numpy) in the image's own Python: nix-ld
               # doesn't start that one.
               "LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc pkgs.zlib ]}"
+              # Where nix-ld looks anyway; commands may copy it to LD_LIBRARY_PATH.
+              "NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib"
               "CHROMIUM_PATH=/bin/chromium-no-sandbox"
               # Playwright looks for apt's packages and names no build for this system.
               "PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1"
