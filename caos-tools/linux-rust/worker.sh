@@ -10,8 +10,9 @@
 # place on the machines and starts with an empty target/, so a call waits up to
 # SECOND_AFTER seconds for the first, or COLD_AFTER while the first itself builds from an
 # empty target/: what it has built so far saves this call more than the wait costs. Only if
-# that build began less than YOUNG seconds before this call, it waits YOUNG_AFTER, enough
-# for a short command to end: the second builder would be done about as early. The
+# that build began less than YOUNG seconds before this call, and the second builder has no
+# call, it waits YOUNG_AFTER, enough for a short command to end: the second builder would
+# be done about as early. The
 # wait is a continuation (`caos ref-then`): this script ends, and runs again when the
 # queue has changed or the time is over.
 set -euo pipefail
