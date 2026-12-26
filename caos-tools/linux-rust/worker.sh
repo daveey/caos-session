@@ -13,8 +13,8 @@
 set -euo pipefail
 sent=$EPOCHSECONDS
 SECOND_AFTER=60
-# So long after its last call a builder counts as warm: CAOS_RESIDENT_IDLE_SECS in
-# env/flake.nix. Before that the server doesn't take its place away.
+# So long after its last call a builder counts as warm. The server takes its place away
+# earlier only when jobs wait for one (CAOS_RESIDENT_IDLE_SECS in env/flake.nix).
 WARM=900
 # A call lasts at most 1500 s, plus fetching and saving. An older claim was left by a
 # call that was cancelled or whose builder died.
