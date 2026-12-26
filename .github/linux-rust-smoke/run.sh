@@ -84,6 +84,7 @@ job 13 plain "$web && echo new > new-file"
 job 14 plain "$web"
 job 15 plain 'mkdir -p out/many && cd out/many && seq 20001 | xargs touch && echo changed >> ../../src/lib.rs'
 job 16 plain "ls && $web"
+job 17 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo test 2>&1 | tail -n 3'
 # Calls 2 and 12 have claims; what the queue holds during and after them.
 queue=refs/caos/linux-rust/q
 for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" > "jobs/$n/claim"; done
@@ -217,19 +218,21 @@ builder_of 1 0
 builder_of 1 0 'ended 1 5000s'
 builder_of 1 0 'claim 1 old 1801s'
 builder_of wait 0 'runs 1 a 10s 10s warm' 'ended 1 20s'
-builder_of wait 50 'runs 1 a 100s 40s warm' 'claim 1 b 50s' 'ended 2 200s'
+builder_of wait 50 'runs 1 a 100s 40s warm' 'claim 1 b 50s' 'ended 2 1000s'
 builder_of wait 0 'claim 1 a 3s' 'ended 1 9s' # not started yet
 # Both are free: the one that worked last.
 builder_of 2 0 'ended 1 2000s' 'ended 2 100s'
 builder_of 1 0 'ended 1 90s' 'ended 2 100s'
 builder_of 1 0 'ended 1 9000s' 'ended 2 8900s'
 # The second builder: at once while it is surely there, else after a minute.
-builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 100s'
+builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 800s'
 builder_of 2 60 'runs 1 a 70s 10s warm'
 builder_of 1 0 'runs 2 a 10s 10s warm'
 # While the first builds from an empty target/, after five minutes.
 builder_of wait 285 'runs 1 a 310s 10s cold'
 builder_of wait 60 'claim 1 a 70s'
+builder_of wait 60 'claim 1 a 60s' 'ended 1 1100s'
+builder_of 2 60 'claim 1 a 60s' 'ended 1 800s' # its target/ is there still
 builder_of 2 300 'runs 1 a 310s 10s cold'
 # Both are busy: never a third.
 builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
@@ -250,7 +253,7 @@ grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in $(seq 16); do
+for n in $(seq 17); do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -336,3 +339,8 @@ says 15 'timing: .*, NOT SAVED: 2000'
 [ ! -e cas/done/15/root ]
 [ ! -e cas/new-tree-15 ]
 lacks 16 '^(out|built)$'
+# A pipe hides cargo's exit code: the result says so.
+says 17 '^exit: 0$'
+says 17 'Use `set -o pipefail` when you pipe'
+says 17 '^timing: .*, cargo printed a failure\)$'
+lacks 16 'cargo printed a failure'
