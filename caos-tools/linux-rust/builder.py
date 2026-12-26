@@ -28,6 +28,7 @@ WORK = BASE / "work"
 TIMEOUT = float(os.environ.get("LINUX_RUST_TIMEOUT", "1500"))
 # For each step of our own: a download that hangs must not block the repository's queue.
 STEP_TIMEOUT = 600
+QUEUE_TIMEOUT = 20
 MAX_OUTPUT = 100_000
 # A machine has 200 GB for up to 8 jobs, images and builds.
 MAX_TARGET_BYTES = 15 * 2**30
@@ -66,64 +67,95 @@ def text_arg(name):
 
 
 def update_queue(change):
-    """Apply change to the lines of the call's queue (worker.sh explains them).
-
-    Never fails a call: a claim that stays only makes later calls choose worse.
-    """
+    """Apply change to the lines of the call's queue (worker.sh explains them)."""
     global queue_reads
     ref = text_arg("queue")
-    for _ in range(10):
+    # The result waits for this, so a server that hangs must not hold it up for long.
+    deadline = time.monotonic() + QUEUE_TIMEOUT
+
+    def ask(*args, codes=(0,)):
+        left = max(0.1, deadline - time.monotonic())
+        done = subprocess.run(["caos", *map(str, args)], stdout=subprocess.PIPE, text=True, timeout=left)
+        if done.returncode not in codes:
+            raise RuntimeError(f"caos {args[0]} failed with {done.returncode}")
+        return done.returncode, done.stdout.strip()
+
+    while True:
         queue_reads += 1
         at = CAS / f"queue-{queue_reads}"
-        status = subprocess.run(["caos", "ref-get", ref, str(at)], timeout=60).returncode
-        if status not in (0, 2):
-            break
-        head = caos("hash", at) if status == 0 else "absent"
-        text = caos("cat-object", head) if status == 0 else ""
-        lines = [x for x in text.splitlines() if x.startswith(("claim ", "ended "))]
+        head, text = "absent", ""
+        if ask("ref-get", ref, at, codes=(0, 2))[0] == 0:
+            head = ask("hash", at)[1]
+            text = ask("cat-object", head)[1]
+        lines = [x for x in text.splitlines() if x.startswith(("claim ", "runs ", "ended "))]
         with tempfile.TemporaryDirectory(dir=BASE) as folder:
             tree, commit = Path(folder, "tree"), Path(folder, "commit")
             tree.touch()
             who = f"linux-rust <linux-rust@caos> {time.time():.0f} +0000"
             commit.write_text(
-                f"tree {caos('put-object', 'tree', tree)}\nauthor {who}\ncommitter {who}\n\n"
+                f"tree {ask('put-object', 'tree', tree)[1]}\nauthor {who}\ncommitter {who}\n\n"
                 + "\n".join(["linux-rust queue", "", *change(lines), ""])
             )
-            new = caos("put-object", "commit", commit)
-        command = ["caos", "ref-set", ref, f"--new={new}", f"--expected={head}"]
-        if subprocess.run(command, timeout=60).returncode == 0:
+            new = ask("put-object", "commit", commit)[1]
+        if ask("ref-set", ref, f"--new={new}", f"--expected={head}", codes=(0, 1))[0] == 0:
             return
         time.sleep(random.uniform(0.1, 0.5))
-    print("the queue's claims could not be updated", flush=True)
 
 
-def note(event):
-    """Tell the queue about this call: it "starts", or it "ends", or it ends and so does
-    this builder ("leaves")."""
-    if not os.path.lexists(ARGS / "claim"):
-        return
-    try:
-        builder, name = text_arg("claim").split()
+class Sign:
+    """Tells the call's queue that it runs, again every minute, and that it has ended.
 
-        def change(lines):
-            now = int(time.time())
-            split = [line.split() for line in lines]
-            mine = [i for i, words in enumerate(split) if words[:3] == ["claim", builder, name]]
-            if event != "starts":
-                gone = [i for i, words in enumerate(split) if words[:2] == ["ended", builder]]
-                kept = [x for i, x in enumerate(lines) if i not in mine + gone]
-                return [*kept, f"ended {builder} {now}"] if event == "ends" else kept
-            # Calls come in the order of their claims, so those before this one are over.
-            over = range(mine[0] + 1) if mine else ()
-            kept = [
-                x for i, x in enumerate(lines)
-                if i not in over or split[i][:2] != ["claim", builder]
-            ]
-            return [f"claim {builder} {name} {now}", *kept]
+    Never fails a call: without these lines later calls only choose their builder worse.
+    """
 
-        update_queue(change)
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as why:
-        print(f"the queue's claims could not be updated: {why}", flush=True)
+    def __init__(self):
+        self.ended = threading.Event()
+        self.thread = None
+        if os.path.lexists(ARGS / "claim"):
+            self.builder, self.name = text_arg("claim").split()
+            self.start = int(time.time())
+            self.state = "warm" if target_bytes() else "cold"
+            self.thread = threading.Thread(target=self.renew, daemon=True)
+            self.thread.start()
+
+    def renew(self):
+        while True:
+            self.write(self.running)
+            if self.ended.wait(60):
+                return
+
+    def end(self, stays):
+        if self.thread:
+            self.ended.set()
+            self.thread.join()
+            self.write(self.stayed if stays else self.left)
+
+    def write(self, change):
+        try:
+            update_queue(change)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as why:
+            print(f"the queue could not be updated: {why}", flush=True)
+
+    def others(self, lines):
+        """The lines without this call, and without those that this builder has finished."""
+        split = [line.split() for line in lines]
+        mine = [i for i, words in enumerate(split) if words[:3] == ["claim", self.builder, self.name]]
+        # Calls come in the order of their claims, so those before this one are over.
+        over = range(mine[0] + 1) if mine else ()
+        return [
+            line for i, (line, words) in enumerate(zip(lines, split))
+            if words[1] != self.builder or not (words[0] == "runs" or i in over and words[0] == "claim")
+        ]
+
+    def running(self, lines):
+        call = f"runs {self.builder} {self.name} {self.start} {int(time.time())} {self.state}"
+        return [call, *self.others(lines)]
+
+    def left(self, lines):
+        return [x for x in self.others(lines) if x.split()[:2] != ["ended", self.builder]]
+
+    def stayed(self, lines):
+        return [*self.left(lines), f"ended {self.builder} {int(time.time())}"]
 
 
 def is_dir(path):
@@ -393,20 +425,20 @@ def main():
         result = BASE / "result"
         remove(result)
         result.mkdir()
-        note("starts")
+        stays = False
+        sign = Sign()
         try:
-            call(number, result, keep_in_tmp)
-        except Refused as why:
-            (result / "stdout").write_text(f"caos-tools/linux-rust: {why}\n")
-            (result / "failed").write_text("refused\n")
-        except BaseException:
-            note("leaves")
-            raise
-        caos("put", result, CAS / "out")
-        if number >= MAX_CALLS or time.monotonic() - started > MAX_AGE:
-            note("leaves")
+            try:
+                call(number, result, keep_in_tmp)
+            except Refused as why:
+                (result / "stdout").write_text(f"caos-tools/linux-rust: {why}\n")
+                (result / "failed").write_text("refused\n")
+            caos("put", result, CAS / "out")
+            stays = number < MAX_CALLS and time.monotonic() - started <= MAX_AGE
+        finally:
+            sign.end(stays)
+        if not stays:
             return
-        note("ends")
         status = subprocess.run(["caos", "next"]).returncode
         if status == LEAVE:
             return
