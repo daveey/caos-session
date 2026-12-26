@@ -44,8 +44,8 @@ refuse() {
 #   runs <builder> <id> <start> <last sign> cold|warm  renewed every minute
 #   ended <builder> <time>                             its last call
 #   waited <time>                                      a call was sent after a long wait
-# worker.sh writes the first and the last, builder.py the others. They only choose the builder: a wrong
-# or missing line costs time, and never runs two calls in one checkout.
+# worker.sh writes the first and the last, builder.py the others. They only choose the
+# builder: a wrong or missing line costs time, and never runs two calls in one checkout.
 CALL_STALE=1800 # a claim whose call was perhaps cancelled
 SIGN_STALE=180  # a builder that died in a call
 
