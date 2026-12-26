@@ -55,7 +55,7 @@ job() { # <n> <tree> <cmd> [cwd]
   if [ -n "${4:-}" ]; then printf %s "$4" > "jobs/$1/cwd"; fi
 }
 test='cargo test -- --nocapture'
-job 1 one "(set -m; sleep 1000 &) && cat /proc/[0-9]*/comm && ulimit -n && /usr/bin/install -m 600 Cargo.toml target.log && $test && cargo clippy --version && touch new.log && echo new > new-file"
+job 1 one "(set -m; sleep 1000 &) && cat /proc/[0-9]*/comm && setsid --wait flock /tmp/lock true && ulimit -n && /usr/bin/install -m 600 Cargo.toml target.log && $test && cargo clippy --version && touch new.log && echo new > new-file"
 job 2 one "$test; cat /proc/[0-9]*/comm"
 job 3 two "$test; ls"
 job 4 one 'true' ../outside

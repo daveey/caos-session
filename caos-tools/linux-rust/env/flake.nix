@@ -30,6 +30,12 @@
             fi
             exec "$chrome" --no-sandbox "$@"
           '';
+          # Tests use these to leave a process group and to lock a file. The rest of
+          # util-linux would collide with coreutils and procps (kill, uptime).
+          fromUtilLinux = pkgs.runCommand "linux-rust-util-linux" { } ''
+            mkdir -p $out/bin
+            ln -s ${pkgs.lib.getBin pkgs.util-linux}/bin/{setsid,flock} $out/bin/
+          '';
           programs = [
             pkgs.bash
             pkgs.coreutils
@@ -48,6 +54,7 @@
             pkgs.postgresql_17
             pkgs.procps
             pkgs.which
+            fromUtilLinux
             pkgs.gzip
             pkgs.gnutar
             pyEnv
