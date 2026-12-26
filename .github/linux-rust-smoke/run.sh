@@ -55,7 +55,7 @@ job() { # <n> <tree> <cmd> [cwd]
   if [ -n "${4:-}" ]; then printf %s "$4" > "jobs/$1/cwd"; fi
 }
 test='cargo test -- --nocapture'
-job 1 one "(setsid sleep 1000 &) && ulimit -n && /usr/bin/install -m 600 Cargo.toml target.log && $test && cargo clippy --version && touch new.log && echo new > new-file"
+job 1 one "(set -m; sleep 1000 &) && cat /proc/[0-9]*/comm && ulimit -n && /usr/bin/install -m 600 Cargo.toml target.log && $test && cargo clippy --version && touch new.log && echo new > new-file"
 job 2 one "$test; cat /proc/[0-9]*/comm"
 job 3 two "$test; ls"
 job 4 one 'true' ../outside
@@ -68,7 +68,11 @@ job 9 one 'sleep 90'
 # Playwright's own Chromium: started by Playwright, and by a program without our environment.
 job 10 one 'mkdir /tmp/web && cd /tmp/web && npm install --silent --no-save playwright@1.65.2 && npx playwright install chromium > /dev/null
   node -e "require(\"playwright\").chromium.launch().then(async b => { const p = await b.newPage(); console.log(\"browser says\", await p.evaluate(() => 6 * 7)); await b.close(); })"
-  env -i PATH="$PATH" HOME=/tmp "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom "data:text/html,<p>own browser says 42" 2> /dev/null'
+  env -i PATH="$PATH" HOME=/tmp "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom "data:text/html,<p>own browser says 42" > /tmp/page 2> /tmp/error
+  cat /tmp/page; if ! grep -q "says 42" /tmp/page; then tail -c 2000 /tmp/error; exit 1; fi
+  (set -m; "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/left --remote-debugging-port=0 about:blank > /dev/null 2> /tmp/error &)
+  for _ in $(seq 100); do if grep -q listening /tmp/error; then echo "browser left running"; exit; fi; sleep 0.1; done; cat /tmp/error; exit 1'
+job 11 one 'ls -A /tmp; cat /proc/[0-9]*/comm'
 echo $((EPOCHSECONDS - 1000)) > jobs/1/sent
 echo $((EPOCHSECONDS + 1000)) > jobs/2/sent # a clock that is ahead
 cp -R jobs/1 cas/args
@@ -141,7 +145,7 @@ grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in 1 2 3 4 5 6 7 8 9 10; do
+for n in 1 2 3 4 5 6 7 8 9 10 11; do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -149,6 +153,7 @@ lacks() { if says "$@"; then echo "call $1 must not say '$2'"; return 1; fi; }
 says() { grep -Eq -- "$2" "cas/done/$1/stdout"; }
 says 1 '^exit: 0$'
 says 1 '^4096$'
+says 1 '^sleep$'
 says 1 '^answer 42$'
 says 1 'empty target/'
 says 1 '^timing: wait 1[0-9]{3}s, fetch '
@@ -186,5 +191,11 @@ says 8 '^minimal$'
 lacks 8 '^(pg|closed|leak)$'
 says 9 '^exit: 124$'
 says 9 'stopped after 60s'
+says 10 '^exit: 0$'
 says 10 '^browser says 42$'
 says 10 'own browser says 42'
+says 10 '^browser left running$'
+# A browser that a call left running ends with it, and so do its profile and download.
+says 11 '^exit: 0$'
+says 11 '^python3'
+lacks 11 'chrom|^(web|profile|left|page|\.cache)$'

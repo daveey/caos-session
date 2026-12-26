@@ -46,8 +46,21 @@ TIMEOUT="${LINUX_SWIFT_TIMEOUT:-1500}"
 
 # Many calls share a machine, and the engine sets no limit, so the command gets only
 # this many. Swift still starts one compiler per processor of the machine, and only
-# `--jobs` limits them and their memory.
+# `--jobs` limits them and their memory: this `swift` comes first in PATH and adds it.
 MAX_CPUS=8
+BIN="$TMP_BASE/caos-linux-swift-bin"
+rm -rf "$BIN"
+mkdir -p "$BIN"
+cat > "$BIN/swift" <<END
+#!/bin/bash
+swift="$(command -v swift)"
+case "\${1:-}" in build|test|run) ;; *) exec "\$swift" "\$@" ;; esac
+for arg in "\$@"; do
+  case "\$arg" in -j*|--jobs|--jobs=*) exec "\$swift" "\$@" ;; esac
+done
+exec "\$swift" "\$1" --jobs $MAX_CPUS "\${@:2}"
+END
+chmod 755 "$BIN/swift"
 
 ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
 caos resolve "$ROOT_HASH" "" "$CAOS_CAS_DIR/resolved-root"
@@ -91,12 +104,13 @@ OUT_FILE="$TMP_BASE/caos-linux-swift.stdout"
 ERR_FILE="$TMP_BASE/caos-linux-swift.stderr"
 RC_FILE="$TMP_BASE/caos-linux-swift.rc"
 
-python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" "$MAX_CPUS" <<'PY'
+python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" "$MAX_CPUS" "$BIN" <<'PY'
 import os, random, signal, subprocess, sys, threading, time
 
 run_cwd, cmd, out_path, err_path, rc_path = sys.argv[1:6]
 limit = int(sys.argv[6])
 max_cpus = int(sys.argv[7])
+bin_dir = sys.argv[8]
 MAX_BYTES = 100_000
 out_buf = bytearray()
 err_buf = bytearray()
@@ -154,7 +168,7 @@ proc = subprocess.Popen(
     ["/bin/bash", "-c", cmd],
     cwd=run_cwd,
     # Swift colours its errors even into a file, so `grep "error: "` would miss them.
-    env={**os.environ, "NO_COLOR": "1"},
+    env={**os.environ, "NO_COLOR": "1", "PATH": f"{bin_dir}:{os.environ['PATH']}"},
     stdin=subprocess.DEVNULL,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
@@ -233,7 +247,7 @@ for before in tree.rglob("Package.resolved"):
     try:
         if lost_pins(before, work / name):
             shutil.copyfile(before, work / name)
-            print(f"\n[caos-tools/linux-swift: restored {name}, which lost pins on Linux]")
+            print(f"\n[caos-tools/linux-swift: restored {name}, because pins were gone. SwiftPM drops some on Linux; remove dependencies on a Mac]")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"\n[caos-tools/linux-swift: {name} not compared: {error}]")
 PY
