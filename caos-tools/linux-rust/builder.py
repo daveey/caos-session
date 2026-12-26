@@ -32,7 +32,7 @@ STEP_TIMEOUT = 600
 QUEUE_TIMEOUT = 20
 QUEUE_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 MAX_OUTPUT = 100_000
-# A machine has 200 GB for up to 8 jobs, images and builds.
+# A machine has 200 GB for up to 10 jobs, images and builds.
 MAX_TARGET_BYTES = 15 * 2**30
 # What a call may add to the session. Each file is sent on its own, and the server reads
 # all of them again for a root that isn't a source tree.
@@ -51,8 +51,9 @@ KEEP_IN_TMP = {"linux-rust", "cargo", "rustup", "uv-cache", "npm-cache"}
 KEEP_IN_CARGO_HOME = {"registry", "git", ".global-cache", ".package-cache", ".package-cache-mutate"}
 # What cargo and its tests print when they failed, also in colour.
 CARGO_FAILED = re.compile(
-    rb"^(?:\x1b\[[0-9;]*m)*(?:error(?:\x1b\[[0-9;]*m)*:(?:\x1b\[[0-9;]*m)* (?:test failed, to rerun"
-    rb"|\d+ targets? failed|could not compile)|test result: (?:\x1b\[[0-9;]*m)*FAILED)",
+    rb"^(?:\x1b\[[0-9;]*m)*(?:error(?:\x1b\[[0-9;]*m)*:(?:\x1b\[[0-9;]*m)* (?:(?:doc)?test failed, to rerun"
+    rb"|\d+ targets? failed|could not compile|failed to run custom build command)"
+    rb"|test result: (?:\x1b\[[0-9;]*m)*FAILED)",
     re.MULTILINE,
 )
 LEAVE = 10
@@ -511,7 +512,7 @@ def call(number, result, keep_in_tmp, builder):
         # `cargo test | tail` and `cargo test; echo done` lose cargo's exit code.
         # Only a hint: some tests fail on purpose, and `| grep` can hide the text.
         notes += (
-            "[caos-tools/linux-rust: exit code 0, but the output shows a cargo failure. If it"
+            "[caos-tools/linux-rust: exit code 0, but the output shows a failed build or test. If it"
             " wasn't meant to fail: a pipe or a later command hides cargo's exit code. Use"
             " `set -o pipefail` when you pipe a test.]\n"
         )

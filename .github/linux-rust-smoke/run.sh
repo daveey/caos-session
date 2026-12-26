@@ -231,6 +231,8 @@ builder_of 1 0 'runs 2 a 10s 10s warm'
 # While the first builds from an empty target/, after five minutes.
 builder_of wait 285 'runs 1 a 310s 10s cold'
 builder_of wait 60 'claim 1 a 70s'
+builder_of wait 60 'claim 1 a 60s' 'ended 1 1100s'
+builder_of 2 60 'claim 1 a 60s' 'ended 1 800s' # its target/ is there still
 builder_of 2 300 'runs 1 a 310s 10s cold'
 # Both are busy: never a third.
 builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
