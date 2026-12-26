@@ -28,6 +28,33 @@
               ld = "${pkgs.mold-unwrapped}/bin/ld.mold";
             };
           };
+          # Since 1.90, rustc on x86_64 asks `cc` for the lld of its own toolchain
+          # (`-B<toolchain>/.../gcc-ld -fuse-ld=lld`), which would pass `ld` by. This `cc`
+          # drops both. A link whose arguments rustc puts in an @file stays with lld.
+          ccWithMold = pkgs.runCommand "linux-rust-cc" { } ''
+            mkdir -p $out/bin
+            ln -s ${moldCc}/bin/* $out/bin/
+            rm $out/bin/cc
+            cat > $out/bin/cc <<'END'
+            #!${pkgs.bash}/bin/bash
+            own_lld=
+            for arg; do
+              if [[ "$arg" = -B*/lib/rustlib/*/bin/gcc-ld ]]; then own_lld=yes; fi
+            done
+            if [ -n "$own_lld" ]; then
+              args=()
+              for arg; do
+                case "$arg" in
+                  -B*/lib/rustlib/*/bin/gcc-ld | -fuse-ld=lld) ;;
+                  *) args+=("$arg") ;;
+                esac
+              done
+              set -- "''${args[@]}"
+            fi
+            exec ${moldCc}/bin/cc "$@"
+            END
+            chmod +x $out/bin/cc
+          '';
           # Chromium's own sandbox needs user namespaces, which a job doesn't have. Playwright
           # starts it without; this is for programs that start it themselves.
           chromiumNoSandbox = pkgs.writeShellScriptBin "chromium-no-sandbox" ''
