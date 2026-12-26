@@ -3,8 +3,9 @@
 # stand-in for the caos command.  Usage: run.sh <image>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-worker="$here/../../caos-tools/linux-swift/worker.sh"
 work="$(mktemp -d)"
+worker="$work/worker.sh"
+cp "$here/../../caos-tools/linux-swift/worker.sh" "$worker"
 mkdir -p "$work/layer/bin" "$work/layer/usr/bin" "$work/src/Sources/Smoke" "$work/src/Tests/SmokeTests"
 
 # The layer that Chaos adds (std/flake-builder): in it /bin is a directory, not Ubuntu's link.
@@ -50,8 +51,8 @@ final class SmokeTests: XCTestCase {
     }
 }
 END
-# SwiftPM deletes this file where a package has no dependency left on Linux; the call does it here.
-echo '{"pins": [], "version": 3}' > "$work/src/Package.resolved"
+# On Linux SwiftPM deletes this file or drops pins from it; the calls do that here.
+echo '{"originHash": "a", "pins": [{"identity": "one"}, {"identity": "two"}], "version": 3}' > "$work/src/Package.resolved"
 echo 'worker:x:1000:1000::/tmp:/bin/bash' > "$work/passwd"
 
 # call <dir> <cmd> <limit>: one call; its arguments and result are in $work/<dir>.
@@ -79,3 +80,23 @@ cmp "$work/src/Package.resolved" "$work/test/newtree/Package.resolved"
 call short 'sleep 60' 2
 grep -q '^exit: 124$' "$work/short/out/stdout"
 grep -q 'stopped after 2s' "$work/short/out/stdout"
+
+# What a command prints before it leaves a program running arrives, and a
+# write-protected build folder is no obstacle. Lost pins come back.
+call left 'mkdir -p .build/a; touch .build/a/b; chmod 555 .build/a; sed -i "s/, {\"identity\": \"two\"}//" Package.resolved; ! grep two Package.resolved; echo printed; sleep 60 &' 30
+grep -q '^exit: 0$' "$work/left/out/stdout"
+grep -q '^printed$' "$work/left/out/stdout"
+[ ! -e "$work/left/newtree/.build" ]
+cmp "$work/src/Package.resolved" "$work/left/newtree/Package.resolved"
+
+# A changed pin stays.
+call pin 'sed -i s/two/three/ Package.resolved' 30
+grep -q three "$work/pin/newtree/Package.resolved"
+
+# The command gets at most 8 processors. This machine may not have more, so the limit
+# itself is tried with 1.
+call all nproc 30
+[ "$(sed -n 3p "$work/all/out/stdout")" -le 8 ]
+sed -i 's/^MAX_CPUS=8$/MAX_CPUS=1/' "$worker"
+call one nproc 30
+[ "$(sed -n 3p "$work/one/out/stdout")" = 1 ]

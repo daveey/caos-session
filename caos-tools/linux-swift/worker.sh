@@ -44,6 +44,10 @@ CMD="$(cat "$CAOS_CAS_DIR/args/cmd")"
 # A cold build and all of a repository's tests fit.
 TIMEOUT="${LINUX_SWIFT_TIMEOUT:-1500}"
 
+# Many calls share a machine, and the engine sets no limit. A Swift build starts one
+# compiler per processor, so the command gets only this many.
+MAX_CPUS=8
+
 ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
 caos resolve "$ROOT_HASH" "" "$CAOS_CAS_DIR/resolved-root"
 if [ "$(caos kind "$CAOS_CAS_DIR/resolved-root")" != "tree" ]; then
@@ -86,11 +90,12 @@ OUT_FILE="$TMP_BASE/caos-linux-swift.stdout"
 ERR_FILE="$TMP_BASE/caos-linux-swift.stderr"
 RC_FILE="$TMP_BASE/caos-linux-swift.rc"
 
-python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" <<'PY'
-import os, signal, subprocess, sys, threading
+python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" "$MAX_CPUS" <<'PY'
+import os, random, signal, subprocess, sys, threading, time
 
 run_cwd, cmd, out_path, err_path, rc_path = sys.argv[1:6]
 limit = int(sys.argv[6])
+max_cpus = int(sys.argv[7])
 MAX_BYTES = 100_000
 out_buf = bytearray()
 err_buf = bytearray()
@@ -98,7 +103,9 @@ err_buf = bytearray()
 def drain(stream, sink):
     try:
         while True:
-            chunk = stream.read(16384)
+            # Not read(): it would wait for a full chunk, and what came before would be
+            # lost if a program that the command left running keeps the stream open.
+            chunk = stream.read1(16384)
             if not chunk:
                 break
             sink.extend(chunk)
@@ -109,6 +116,38 @@ def drain(stream, sink):
             stream.close()
         except OSError:
             pass
+
+def busy_times():
+    """Processor -> the time that it has worked so far, for all containers of the machine."""
+    times = {}
+    with open("/proc/stat") as f:
+        for line in f:
+            name, *fields = line.split()
+            if name.startswith("cpu") and name[3:].isdigit():
+                # user, nice, system, irq, softirq, steal: all but idle and iowait.
+                times[int(name[3:])] = sum(int(fields[i]) for i in (0, 1, 2, 5, 6, 7))
+    return times
+
+def limit_cpus():
+    """Keep to the `max_cpus` least busy processors. The command inherits it."""
+    allowed = os.sched_getaffinity(0)
+    if len(allowed) <= max_cpus:
+        return
+    before = busy_times()
+    time.sleep(0.2)
+    after = busy_times()
+    # In steps of a quarter of the time (5 ticks of 10 ms), and random among equals:
+    # calls that start together would otherwise follow the same small differences.
+    order = sorted(
+        allowed, key=lambda cpu: ((after.get(cpu, 0) - before.get(cpu, 0)) // 5, random.random())
+    )
+    os.sched_setaffinity(0, order[:max_cpus])
+
+try:
+    limit_cpus()
+except (OSError, ValueError, IndexError) as error:
+    # Better a call without the limit than none.
+    err_buf.extend(f"[caos-tools/linux-swift: no processor limit: {error}]\n".encode())
 
 proc = subprocess.Popen(
     ["/bin/bash", "-c", cmd],
@@ -155,6 +194,9 @@ PY
 RC="$(cat "$RC_FILE")"
 lap T_COMMAND
 
+# A folder that the command write-protected could be neither removed nor saved.
+chmod -R u+rwX "$WORK"
+
 # Strip .git and newly created .gitignore-matched build outputs (.venv/,
 # node_modules/, __pycache__/, .pytest_cache/, .ruff_cache/) that did not exist
 # in the input commit tree so `caos put` stays sub-second and clean.
@@ -163,11 +205,30 @@ rm -rf "$WORK/.git"
 while IFS= read -r -d '' build; do
   if [ ! -e "$CAOS_CAS_DIR/resolved-root/${build#"$WORK"/}" ]; then rm -rf "$build"; fi
 done < <(find "$WORK" -name .build -type d -prune -print0)
-# SwiftPM deletes this file when a Package.swift has no dependency left on Linux.
-while IFS= read -r -d '' pins; do
-  rel="${pins#"$CAOS_CAS_DIR/resolved-root/"}"
-  if [ -d "$WORK/$(dirname "$rel")" ] && [ ! -e "$WORK/$rel" ]; then cp -P "$pins" "$WORK/$rel"; fi
-done < <(find "$CAOS_CAS_DIR/resolved-root" -name Package.resolved -type f -print0)
+# On Linux SwiftPM drops the pins of dependencies that a Package.swift has only for
+# Apple's systems, and without any it deletes the file. Such a loss is undone; a file
+# with a new or changed pin is the command's own work and stays.
+python3 - "$CAOS_CAS_DIR/resolved-root" "$WORK" <<'PY'
+import json, shutil, sys
+from pathlib import Path
+
+def pins(path):
+    data = json.loads(path.read_text())
+    return (data.get("object") or data)["pins"]
+
+tree, work = map(Path, sys.argv[1:])
+for before in tree.rglob("Package.resolved"):
+    after = work / before.relative_to(tree)
+    if not before.is_file() or not after.parent.is_dir():
+        continue
+    try:
+        lost = not after.exists() or all(pin in pins(before) for pin in pins(after))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        continue
+    if lost:
+        after.unlink(missing_ok=True)
+        shutil.copyfile(before, after)
+PY
 if command -v git >/dev/null 2>&1; then
   CLEAN_GIT="$TMP_BASE/caos-clean.git"
   rm -rf "$CLEAN_GIT"
