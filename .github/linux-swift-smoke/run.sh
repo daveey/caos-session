@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Runs linux-swift's worker.sh in its image, as an ordinary user and with a
-# stand-in for the caos command.  Usage: run.sh <image>
+# Runs linux-swift's worker.sh and builder.py in the builder's image, as an ordinary user
+# and with a stand-in for the caos command (linux-rust's).  Usage: run.sh <image>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+tool="$here/../../caos-tools/linux-swift"
 work="$(mktemp -d)"
-worker="$work/worker.sh"
-cp "$here/../../caos-tools/linux-swift/worker.sh" "$worker"
-mkdir -p "$work/layer/bin" "$work/layer/usr/bin" "$work/src/Sources/Smoke" "$work/src/Tests/SmokeTests"
+cd "$work"
+mkdir -p cas tool layer/bin layer/usr/bin jobs src/one/Sources/Smoke src/one/Tests/SmokeTests
+cp "$tool/worker.sh" "$tool/builder.py" tool/
 
 # The layer that Chaos adds (std/flake-builder): in it /bin is a directory, not Ubuntu's link.
-install -m 755 "$here/caos" "$work/layer/usr/bin/caos"
-ln -s /usr/bin/caos "$work/layer/bin/caos"
-ln -s /bin/env "$work/layer/usr/bin/env"
-printf 'FROM %s\nCOPY layer/ /\n' "$1" > "$work/Dockerfile"
-docker build -q -t linux-swift-smoke "$work" > /dev/null
+install -m 755 "$here/../linux-rust-smoke/caos" layer/usr/bin/caos
+ln -s /usr/bin/caos layer/bin/caos
+ln -s /bin/env layer/usr/bin/env
+printf 'FROM %s\nCOPY layer/ /\n' "$1" > Dockerfile
+docker build -q -t linux-swift-smoke . > /dev/null
 
-cat > "$work/src/Package.swift" <<'END'
+cat > src/one/Package.swift <<'END'
 // swift-tools-version: 6.0
 import PackageDescription
 let package = Package(name: "Smoke", targets: [
@@ -23,13 +24,13 @@ let package = Package(name: "Smoke", targets: [
     .testTarget(name: "SmokeTests", dependencies: ["Smoke"]),
 ])
 END
-echo 'public let answer = 42' > "$work/src/Sources/Smoke/Smoke.swift"
-cat > "$work/src/Tests/SmokeTests/SmokeTests.swift" <<'END'
+echo 'public let answer = 42' > src/one/Sources/Smoke/Smoke.swift
+cat > src/one/Tests/SmokeTests/SmokeTests.swift <<'END'
 import FoundationNetworking
 import XCTest
 import Smoke
 final class SmokeTests: XCTestCase {
-    func testAnswer() { XCTAssertEqual(answer, 42) }
+    func testAnswer() { print("answer \(answer)"); XCTAssertEqual(answer, 42) }
     // As in Relay and Midas: a Python server that the test starts and asks.
     func testPythonServer() async throws {
         let process = Process(), out = Pipe()
@@ -52,71 +53,194 @@ final class SmokeTests: XCTestCase {
 }
 END
 # On Linux SwiftPM deletes this file or drops pins from it; the calls do that here.
-echo '{"originHash": "a", "pins": [{"identity": "one"}, {"identity": "two"}], "version": 3}' > "$work/src/Package.resolved"
-echo 'worker:x:1000:1000::/tmp:/bin/bash' > "$work/passwd"
+echo '{"originHash": "a", "pins": [{"identity": "one"}, {"identity": "two"}], "version": 3}' > src/one/Package.resolved
+cp -R src/one src/two
+echo 'public let answer = 43' > src/two/Sources/Smoke/Smoke.swift
+touch src/one/only-in-one
+cp -R src/one src/linked
+mkdir src/linked/linked
+ln -s ../Package.resolved src/linked/linked/Package.resolved
+echo 'worker:x:1000:1000::/tmp:/bin/bash' > passwd
 
-# call <dir> <cmd> <limit>: one call; its arguments and result are in $work/<dir>.
-call() {
-  local cas="$work/$1"
-  mkdir -p "$cas/args/root"
-  printf %s "$2" > "$cas/args/cmd"
-  chmod a+rx "$work"
-  chmod -R a+rwX "$cas"
-  docker run --rm --user 1000:1000 --tmpfs /tmp:mode=1777,exec -e LINUX_SWIFT_TIMEOUT="$3" \
-    -v "$worker:/worker.sh:ro" -v "$work/passwd:/etc/passwd:ro" -v "$work/src:/src:ro" \
-    -v "$cas:/cas" --entrypoint /bin/bash linux-swift-smoke /worker.sh
+job() { # <n> <tree> <cmd>
+  mkdir "jobs/$1"
+  printf %s "$2" > "jobs/$1/root"
+  printf %s "$3" > "jobs/$1/cmd"
 }
-
-call test 'rm Package.resolved; swift test 2>&1; code=$?; for t in git curl jq rg clang awk; do "$t" --version > /dev/null || exit 1; done; ls -A; echo changed > file; exit $code' 600
-out="$(cat "$work/test/out/stdout")"
-printf '%s\n' "$out"
-grep -q '^exit: 0$' <<< "$out"
-grep -q 'Executed 2 tests, with 0 failures' <<< "$out"
-grep -q '^\.build$' <<< "$out"
-[ "$(cat "$work/test/newtree/file")" = changed ]
-[ ! -e "$work/test/newtree/.build" ]
-cmp "$work/src/Package.resolved" "$work/test/newtree/Package.resolved"
-
-call short 'sleep 60' 2
-grep -q '^exit: 124$' "$work/short/out/stdout"
-grep -q 'stopped after 2s' "$work/short/out/stdout"
-
+job 1 one 'rm Package.resolved; swift test 2>&1; code=$?; for t in git curl jq rg clang awk; do "$t" --version > /dev/null || exit 1; done; ls -A; echo changed > file
+  echo x > /tmp/leftover; git config --global a.b leak; (setsid sleep 1000 > /dev/null 2>&1 &); exit $code'
+# The same tree again: .build/ and SwiftPM's cache are there, the rest is gone.
+job 2 one 'swift test 2>&1; code=$?; ls -A /tmp; ls /tmp/swiftpm-cache; git config --global a.b; cat /proc/[0-9]*/comm; exit $code'
+job 3 two 'swift test 2>&1; code=$?; ls; exit $code'
+job 4 one 'sleep 60'
+printf 2 > jobs/4/timeout
 # What a command prints before it leaves a program running arrives, and a
 # write-protected build folder is no obstacle. Lost pins come back.
-call left 'mkdir -p .build/a; touch .build/a/b; chmod 555 .build/a; sed -i "s/, {\"identity\": \"two\"}//" Package.resolved; ! grep two Package.resolved; echo printed; sleep 60 &' 30
-grep -q '^exit: 0$' "$work/left/out/stdout"
-grep -q '^printed$' "$work/left/out/stdout"
-[ ! -e "$work/left/newtree/.build" ]
-cmp "$work/src/Package.resolved" "$work/left/newtree/Package.resolved"
-grep -q 'restored Package.resolved' "$work/left/out/stdout"
-
+job 5 one 'mkdir -p .build/a; touch .build/a/b; chmod 555 .build/a; sed -i "s/, {\"identity\": \"two\"}//" Package.resolved; ! grep two Package.resolved; echo printed; sleep 60 &'
 # `swift build`, `test` and `run` get --jobs, unless the command names a number.
-call jobs 'for a in "build --version" "test -j 3" "run --jobs=3" "package --version"; do timeout 60 bash -x "$(command -v swift)" $a 2>&1 | grep "^+ exec"; done' 60
-grep -v '^+ exec' "$work/jobs/out/stdout" | head -3
-diff - <(grep '^+ exec' "$work/jobs/out/stdout") <<'END'
+job 6 one 'for a in "build --version" "test -j 3" "run --jobs=3" "package --version"; do timeout 60 bash -x "$(command -v swift)" $a 2>&1 | grep "^+ exec"; done'
+# What isn't a loss stays: another pin or hash, a link, a folder in the file's place.
+job 7 linked 'sed -i s/two/three/ Package.resolved'
+job 8 linked 'sed -i "s/\"a\"/\"b\"/" Package.resolved'
+job 9 linked 'rm Package.resolved; mkdir Package.resolved; touch Package.resolved/x'
+job 10 one 'true'
+printf ../outside > jobs/10/cwd
+# The command gets at most 8 processors.
+job 11 one nproc
+printf refs/caos/linux-swift/q > jobs/2/queue
+printf '1 call-2' > jobs/2/claim
+cp -R jobs/1 cas/args
+printf 0123456789abcdef > cas/args/builder
+chmod -R a+rwX .
+
+in_image() { # <program> <script in tool/>
+  docker run --rm --user 1000:1000 --tmpfs /tmp:mode=1777,exec -e LINUX_SWIFT_TIMEOUT=600 \
+    -v "$work/tool:/tool:ro" -v "$work/passwd:/etc/passwd:ro" -v "$work/src:/src:ro" \
+    -v "$work/jobs:/jobs:ro" -v "$work/${CAS:-cas}:/cas" -e SMOKE_LAZY="${LAZY:-}" \
+    --entrypoint "/bin/$1" linux-swift-smoke "/tool/$2"
+}
+
+# The builder's name for each of these trees: <expected> <manifest>=<its text>...
+name_of() {
+  local expected="$1" manifest file dir="names/$((++names))"
+  shift
+  mkdir -p "src/$dir/docs" "$dir/args"
+  for manifest in "$@"; do
+    file="src/$dir/${manifest%%=*}"
+    mkdir -p "$(dirname "$file")"
+    printf '%b\n' "${manifest#*=}" > "$file"
+  done
+  printf %s "$dir" > "$dir/args/root"
+  printf 'swift test' > "$dir/args/cmd"
+  cp cas/args/builder "$dir/args/"
+  chmod -R a+rwX "$dir" "src/$dir"
+  CAS="$dir" LAZY=1 in_image bash worker.sh
+  if ! grep -qx -- "--affinity=$expected/0123456789ab" "$dir/request"; then
+    echo "expected the name $expected, got:"; cat "$dir/request"; return 1
+  fi
+}
+names=0
+name_of Top 'Package.swift=let package = Package(name: "Top")' 'a/Package.swift=Package(name: "other")'
+name_of Lines 'Package.swift=// Package(name: "no")\nlet name = "no"\nlet package = Package(\n    // name: "no"\n    name: "Lines",\n    targets: [.target(name: "no")])'
+# None at the top: the nearest, then the first by path, whatever order they were made in.
+name_of core/Core 'core/Package.swift=Package(name: "Core")' 'ios/ffi/Package.swift=Package(name: "Ffi")'
+name_of a/First 'b/Package.swift=Package(name: "Second")' 'a/Package.swift=Package(name: "First")'
+# A manifest without a name to read: the folder's.
+name_of pkg/kit/kit 'pkg/kit/Package.swift=let package = Package(name: title)'
+# None, or too deep, or hidden.
+name_of no-package
+name_of no-package 'a/b/c/Package.swift=Package(name: "deep")' '.cache/Package.swift=Package(name: "hidden")'
+
+# The builder for each state of the queue, or "wait": <expected> <seconds since the
+# call> <claim or end, with its age in place of a time>...
+builder_of() {
+  local expected="$1" age="$2" line word now=$EPOCHSECONDS dir="queue/$((++queues))" name got
+  shift 2
+  mkdir -p "$dir/args" "$dir/refs" "$dir/objects"
+  cp cas/args/builder cas/args/root "$dir/args/"
+  printf 'swift test' > "$dir/args/cmd"
+  printf 300 > "$dir/args/timeout"
+  printf first-oid > "$dir/args/first-args"
+  printf Smoke > "$dir/args/queue"
+  printf %s "$((now - age))" > "$dir/args/sent"
+  printf 0 > "$dir/args/round"
+  name="$(printf Smoke/0123456789ab | sha1sum)"
+  printf before > "$dir/refs/${name%% *}"
+  printf 'commit 0\ntree x\n\nqueue\n\n' > "$dir/objects/before"
+  for line in "$@"; do
+    for word in $line; do
+      if [[ "$word" =~ ^[0-9]+s$ ]]; then word=$((now - ${word%s})); fi
+      printf '%s ' "$word"
+    done
+    echo
+  done >> "$dir/objects/before"
+  chmod -R a+rwX "$dir"
+  CAS="$dir" in_image bash worker.sh
+  if [ -e "$dir/wait" ]; then
+    got='wait'
+  else
+    grep -qx -- '--timeout:@=/cas/args/timeout' "$dir/request"
+    case "$(grep -- --affinity= "$dir/request")" in
+      --affinity=Smoke/0123456789ab) got=1 ;;
+      --affinity=Smoke/0123456789ab/2) got=2 ;;
+      *) got=unknown ;;
+    esac
+  fi
+  if [ "$got" != "$expected" ]; then echo "expected builder $expected, got $got for: $age $*"; return 1; fi
+}
+queues=0
+builder_of 1 0
+builder_of wait 0 'runs 1 a 10s 10s warm' 'ended 1 20s'
+builder_of 2 60 'runs 1 a 70s 10s warm'
+builder_of wait 285 'runs 1 a 360s 10s cold'
+builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
+
+# A timeout out of range is refused.
+for bad in 0 1501 2m; do
+  mkdir -p "bad/$bad/args"
+  cp cas/args/builder cas/args/root cas/args/cmd "bad/$bad/args/"
+  printf %s "$bad" > "bad/$bad/args/timeout"
+  chmod -R a+rwX bad
+  CAS="bad/$bad" in_image bash worker.sh
+  grep -q 'timeout must be' "bad/$bad/out/stdout"
+done
+
+in_image bash worker.sh
+grep -qx -- '--affinity=Smoke/0123456789ab' cas/request
+in_image python3 builder.py
+
+for n in $(seq 11); do
+  echo "== call $n"
+  cat "cas/done/$n/stdout"
+done
+says() { grep -Eq -- "$2" "cas/done/$1/stdout"; }
+lacks() { if says "$@"; then echo "call $1 must not say '$2'"; return 1; fi; }
+says 1 '^exit: 0$'
+says 1 'Executed 2 tests, with 0 failures'
+says 1 '^\.build$'
+says 1 'empty \.build/'
+[ "$(cat cas/new-tree-1/file)" = changed ]
+[ ! -e cas/new-tree-1/.build ]
+cmp src/one/Package.resolved cas/new-tree-1/Package.resolved
+# Nothing is compiled again, and only SwiftPM's cache outlives a call outside the checkout.
+says 2 '^exit: 0$'
+says 2 'warm \.build/, builder 1 of 2'
+says 2 '^org\.swift\.swiftpm$'
+lacks 2 '^\[[0-9]+ ?/ ?[0-9]+\]'
+lacks 2 '^(leftover|leak|sleep|\.gitconfig)$'
+# Another tree: what differs is compiled again, and no file is left over.
+says 3 '^answer 43$'
+says 3 '^exit: 1$'
+lacks 3 '^(only-in-one|file)$'
+says 4 '^exit: 124$'
+says 4 'stopped after 2s'
+says 5 '^exit: 0$'
+says 5 '^printed$'
+says 5 'restored Package\.resolved'
+[ ! -e cas/new-tree-5/.build ]
+cmp src/one/Package.resolved cas/new-tree-5/Package.resolved
+diff - <(grep '^+ exec' cas/done/6/stdout) <<'END'
 + exec /usr/bin/swift build --jobs 8 --version
 + exec /usr/bin/swift test -j 3
 + exec /usr/bin/swift run --jobs=3
 + exec /usr/bin/swift package --version
 END
+grep -q three cas/new-tree-7/Package.resolved
+[ -L cas/new-tree-7/linked/Package.resolved ]
+grep -q '"b"' cas/new-tree-8/Package.resolved
+says 9 '^exit: 0$'
+[ -e cas/new-tree-9/Package.resolved/x ]
+for n in 7 8 9; do lacks "$n" restored; done
+says 10 'cwd must be a relative path'
+[ -e cas/done/10/failed ]
+[ "$(sed -n 3p cas/done/11/stdout)" -le 8 ]
 
-# What isn't a loss stays: another pin or hash, a link, a folder in the file's place.
-mkdir "$work/src/linked"
-ln -s ../Package.resolved "$work/src/linked/Package.resolved"
-call pin 'sed -i s/two/three/ Package.resolved' 30
-grep -q three "$work/pin/newtree/Package.resolved"
-[ -L "$work/pin/newtree/linked/Package.resolved" ]
-call hash 'sed -i "s/\"a\"/\"b\"/" Package.resolved' 30
-grep -q '"b"' "$work/hash/newtree/Package.resolved"
-call folder 'rm Package.resolved; mkdir Package.resolved; touch Package.resolved/x' 30
-grep -q '^exit: 0$' "$work/folder/out/stdout"
-[ -e "$work/folder/newtree/Package.resolved/x" ]
-for quiet in pin hash folder; do ! grep restored "$work/$quiet/out/stdout" || exit 1; done
-
-# The command gets at most 8 processors. This machine may not have more, so the limit
-# itself is tried with 1.
-call all nproc 30
-[ "$(sed -n 3p "$work/all/out/stdout")" -le 8 ]
-sed -i 's/^MAX_CPUS=8$/MAX_CPUS=1/' "$worker"
-call one nproc 30
-[ "$(sed -n 3p "$work/one/out/stdout")" = 1 ]
+# This machine may not have more than 8 processors, so the limit itself is tried with 1.
+sed -i 's/^MAX_CPUS = 8$/MAX_CPUS = 1/' tool/builder.py
+mkdir cas-one
+cp -R jobs/11 cas-one/args
+rm -r jobs
+mkdir jobs
+chmod -R a+rwX cas-one
+CAS=cas-one in_image python3 builder.py
+[ "$(sed -n 3p cas-one/done/1/stdout)" = 1 ]
