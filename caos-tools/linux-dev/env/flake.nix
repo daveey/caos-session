@@ -192,6 +192,9 @@
                 }.${system}
               }"
               "PYTHONDONTWRITEBYTECODE=1"
+              # `pytest -n auto` starts as many workers as a command gets processors (see
+              # worker.sh), also where xdist counts all of the machine's.
+              "PYTEST_XDIST_AUTO_NUM_WORKERS=8"
               "UV_CACHE_DIR=/tmp/uv-cache"
               "NPM_CONFIG_CACHE=/tmp/npm-cache"
             ];
