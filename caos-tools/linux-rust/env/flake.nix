@@ -209,6 +209,7 @@
               "RUSTUP_HOME=/tmp/rustup"
               # A machine has 16 cores for 10 jobs.
               "CARGO_BUILD_JOBS=8"
+              "PYTEST_XDIST_AUTO_NUM_WORKERS=8" # `pytest -n auto`, likewise
               "CC=gcc"
               # The builder stays after a call (builder.py). A job that finds no place
               # may take its place once it has been idle this long: longer than the usual
