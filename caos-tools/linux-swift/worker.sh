@@ -44,8 +44,9 @@ CMD="$(cat "$CAOS_CAS_DIR/args/cmd")"
 # A cold build and all of a repository's tests fit.
 TIMEOUT="${LINUX_SWIFT_TIMEOUT:-1500}"
 
-# Many calls share a machine, and the engine sets no limit. A Swift build starts one
-# compiler per processor, so the command gets only this many.
+# Many calls share a machine, and the engine sets no limit, so the command gets only
+# this many. Swift still starts one compiler per processor of the machine, and only
+# `--jobs` limits them and their memory.
 MAX_CPUS=8
 
 ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
