@@ -88,7 +88,7 @@ job 17 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo test 2>&1 
 # cargo-nextest's failures, in colour, hidden by a pipe.
 job 18 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo nextest run --color always 2>&1 | tail -n 3'
 # mold links what cargo builds, and pytest-xdist takes 8 workers.
-job 19 one 'cargo test -q && readelf -p .comment "$(find target/debug/deps -name "smoke-*" -executable | head -n 1)"
+job 19 one 'cargo test -q && readelf -p .comment "$(find target/debug -name "smoke-*" -type f -executable | head -n 1)"
   echo "def test_a(): pass" > /tmp/test_a.py; cd /tmp && pytest -n auto -p no:cacheprovider test_a.py'
 # Calls 2 and 12 have claims; what the queue holds during and after them.
 queue=refs/caos/linux-rust/q
