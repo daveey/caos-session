@@ -6,6 +6,7 @@
 # same `affinity`, one at a time. This script only works out that name. It runs on
 # std/bash, which has no sed, awk or git.
 set -euo pipefail
+sent=$EPOCHSECONDS
 
 refuse() {
   local res=/tmp/linux-rust-refused
@@ -78,9 +79,13 @@ for depth in 0 1 2; do
 done
 
 # clippy and check share no build output with build and test, so a builder of their own
-# costs no extra compiling, and a clippy need not wait for a long test.
+# costs no extra compiling, and a clippy need not wait for a long test. Browser tests go
+# there too: one that hangs would hold up every build. No third builder for them, because
+# each one takes a place on the machines.
 lane=build
-if [[ "$cmd" =~ cargo[[:space:]]+(\+[^[:space:]]+[[:space:]]+)?(clippy|check|fmt) ]] &&
+if [[ "${cmd,,}" =~ playwright|puppeteer|chromium ]]; then
+  lane=check
+elif [[ "$cmd" =~ cargo[[:space:]]+(\+[^[:space:]]+[[:space:]]+)?(clippy|check|fmt) ]] &&
   ! [[ "$cmd" =~ cargo[[:space:]]+(\+[^[:space:]]+[[:space:]]+)?(build|test|run|nextest) ]]; then
   lane=check
 fi
@@ -93,5 +98,5 @@ done
 # builder of its own instead of going to one that still runs the old builder.py.
 version="$(caos hash /cas/args/builder)"
 request="$(caos prepare-request --base:@=/cas/args/builder "--affinity=$repo/$lane/${version:0:12}" \
-  --root:@=/cas/args/root --cmd:@=/cas/args/cmd "${forward[@]}")"
+  "--sent=$sent" --root:@=/cas/args/root --cmd:@=/cas/args/cmd "${forward[@]}")"
 caos run-request-then "$request"
