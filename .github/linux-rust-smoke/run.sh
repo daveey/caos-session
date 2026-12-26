@@ -273,6 +273,7 @@ builder_of wait 100 'runs 1 a 200s 10s cold' 'waited 100s' 'waited 200s' # the s
 builder_of 3 0 "${busy[@]}" 'ended 3 800s'
 builder_of wait 0 "${busy[@]}" 'ended 3 901s'
 builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 100s' 'ended 3 50s'
+builder_of 3 60 'runs 1 a 70s 10s warm' 'ended 2 1000s' 'ended 3 50s' # not the cold second one
 builder_of 3 0 'ended 1 200s' 'ended 2 300s' 'ended 3 100s'
 builder_of 1 0 'ended 1 2000s' 'ended 3 1000s'
 # Busy, it takes its share.
