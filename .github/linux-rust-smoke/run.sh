@@ -73,6 +73,15 @@ job 10 one 'mkdir /tmp/web && cd /tmp/web && npm install --silent --no-save play
   (set -m; "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/left --remote-debugging-port=0 about:blank > /dev/null 2> /tmp/error &)
   for _ in $(seq 100); do if grep -q listening /tmp/error; then echo "browser left running"; exit; fi; sleep 0.1; done; cat /tmp/error; exit 1'
 job 11 one 'ls -A /tmp; cat /proc/[0-9]*/comm'
+job 12 one 'sleep 90'
+printf 2 > jobs/12/timeout
+# Calls 2 and 12 have claims; what the queue holds during and after them.
+queue=refs/caos/linux-rust/q
+for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" > "jobs/$n/claim"; done
+printf '; held() { caos cat-object "$(cat /cas/refs/q)"; }; until held | grep "^runs 1 call-2"; do sleep 0.1; done; held' >> jobs/2/cmd
+mkdir cas/refs cas/objects
+printf start > cas/refs/q
+printf 'commit 0\n\nruns 1 dead 1 2 warm\nclaim 1 gone 5\nclaim 2 other 6\nclaim 1 call-2 7\nclaim 1 call-12 8\n' > cas/objects/start
 echo $((EPOCHSECONDS - 1000)) > jobs/1/sent
 echo $((EPOCHSECONDS + 1000)) > jobs/2/sent # a clock that is ahead
 cp -R jobs/1 cas/args
@@ -86,7 +95,7 @@ in_image() {
   docker run --rm ${DOCKER_ARGS:-} --user 1000:1000 --ulimit nofile=1024:4096 --tmpfs /tmp:mode=1777,exec -e PATH=/smoke:/bin \
     -e LINUX_RUST_TIMEOUT=60 -v "$here:/smoke:ro" -v "$tool:/tool:ro" \
     -v "$work/passwd:/etc/passwd:ro" -v "$work/src:/src:ro" -v "$work/jobs:/jobs:ro" \
-    -v "$work/${CAS:-cas}:/cas" -e SMOKE_LAZY="${LAZY:-}" --entrypoint "/bin/$2" "$1" "/tool/$3"
+    -v "$work/${CAS:-cas}:/cas" -e SMOKE_LAZY="${LAZY:-}" -e SMOKE_NO_REFS="${NO_REFS:-}" --entrypoint "/bin/$2" "$1" "/tool/$3"
 }
 
 # The builder's name for each of these trees: <expected> <lock file=first own crate>...
@@ -140,12 +149,99 @@ lane_of check 'cargo build --release && npx playwright install chromium && node 
 lane_of check 'CHROMIUM_PATH=/bin/browser npm test' # in capitals only
 lane_of build 'cargo build && node --test tests/plain.test.js'
 
+# The builder for each state of the queue, or "wait": <expected> <seconds since the
+# call> <claim or end, with its age in place of a time>...
+builder_of() {
+  local expected="$1" age="$2" line word now=$EPOCHSECONDS dir="queue/$((++queues))" name got
+  shift 2
+  mkdir -p "$dir/args" "$dir/refs" "$dir/objects"
+  cp cas/args/builder cas/args/root "$dir/args/"
+  printf 'cargo test' > "$dir/args/cmd"
+  printf 300 > "$dir/args/timeout"
+  printf first-oid > "$dir/args/first-args"
+  printf smoke/build > "$dir/args/queue"
+  printf %s "$((now - age))" > "$dir/args/sent"
+  printf 0 > "$dir/args/round"
+  if [ "$#" != 0 ]; then
+    name="$(printf smoke/build/0123456789ab | sha1sum)"
+    printf before > "$dir/refs/${name%% *}"
+    printf 'commit 0\ntree x\n\nqueue\n\n' > "$dir/objects/before"
+    for line in "$@"; do
+      for word in $line; do
+        # Numbers after the builder's own are ages.
+        if [[ "$word" =~ ^[0-9]+s$ ]]; then word=$((now - ${word%s})); fi
+        printf '%s ' "$word"
+      done
+      echo
+    done >> "$dir/objects/before"
+  fi
+  if [ -n "${RACE:-}" ]; then printf before > "$dir/race"; fi
+  chmod -R a+rwX "$dir"
+  CAS="$dir" in_image "$image" bash worker.sh
+  if [ -e "$dir/wait" ]; then
+    got='wait'
+    grep -qx -- '--expected=before' "$dir/wait"
+    grep -qEx -- '--timeout=[1-9][0-9]{0,2}' "$dir/wait"
+    grep -qx -- '--then:hash=again-oid' "$dir/wait"
+    grep -qx -- '--base:hash=first-oid' "$dir/again"
+    grep -qx -- "--sent=$((now - age))" "$dir/again"
+    grep -qx -- '--round=1' "$dir/again"
+  else
+    grep -qx -- '--timeout:@=/cas/args/timeout' "$dir/request"
+    case "$(grep -- --affinity= "$dir/request")" in
+      --affinity=smoke/build/0123456789ab) got=1 ;;
+      --affinity=smoke/build/0123456789ab/2) got=2 ;;
+      *) got=unknown ;;
+    esac
+    name="$(sed -n 's/^--claim=//p' "$dir/request")"
+    [ "${name%% *}" = "$got" ]
+    if [ -z "${NO_REFS:-}" ]; then
+      # The claim stands behind the others, and what is too old is gone.
+      grep -q "^claim $name [0-9]*$" <<< "$(tail -n 1 "$dir/objects/$(cat "$dir"/refs/*)")"
+      if grep -q ' old ' "$dir/objects/$(cat "$dir"/refs/*)"; then echo "an old claim stayed"; return 1; fi
+    fi
+  fi
+  if [ "$got" != "$expected" ]; then echo "expected builder $expected, got $got for: $age $*"; return 1; fi
+}
+queues=0
+builder_of 1 0
+builder_of 1 0 'ended 1 5000s'
+builder_of 1 0 'claim 1 old 1801s'
+builder_of wait 0 'runs 1 a 10s 10s warm' 'ended 1 20s'
+builder_of wait 50 'runs 1 a 100s 40s warm' 'claim 1 b 50s' 'ended 2 200s'
+builder_of wait 0 'claim 1 a 3s' 'ended 1 9s' # not started yet
+# Both are free: the one that worked last.
+builder_of 2 0 'ended 1 2000s' 'ended 2 100s'
+builder_of 1 0 'ended 1 90s' 'ended 2 100s'
+builder_of 1 0 'ended 1 9000s' 'ended 2 8900s'
+# The second builder: at once while it is surely there, else after a minute.
+builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 100s'
+builder_of 2 60 'runs 1 a 70s 10s warm'
+builder_of 1 0 'runs 2 a 10s 10s warm'
+# While the first builds from an empty target/, after five minutes.
+builder_of wait 285 'runs 1 a 310s 10s cold'
+builder_of wait 60 'claim 1 a 70s'
+builder_of 2 300 'runs 1 a 310s 10s cold'
+# Both are busy: never a third.
+builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
+builder_of 1 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm'
+builder_of 2 60 'runs 2 b 90s 30s warm' 'runs 1 a 80s 20s warm'
+builder_of 2 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm' 'claim 1 c 70s'
+# The second one finds no place on the machines: no other call goes there.
+builder_of 1 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s'
+# Cancelled before its turn, and a builder that died in its call.
+builder_of 1 0 'ended 1 40s' 'claim 1 old 200s'
+builder_of 1 0 'runs 1 old 400s 181s warm'
+builder_of 1 0 'ended 2 40s' 'claim 2 old 200s' 'runs 1 old 400s 181s cold' 'ended 1 30s'
+RACE=1 builder_of 2 60 'runs 1 a 70s 10s warm'
+NO_REFS=1 builder_of 1 0 'runs 1 a 70s 10s warm'
+
 in_image "$1" bash worker.sh
 grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in 1 2 3 4 5 6 7 8 9 10 11; do
+for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -199,3 +295,17 @@ says 10 '^browser left running$'
 says 11 '^exit: 0$'
 says 11 '^python3'
 lacks 11 'chrom|^(web|profile|left|page|\.cache)$'
+# A call's own limit, and its claim: calls before it are over, and at its end so is it.
+says 12 '^exit: 124$'
+says 12 'stopped after 2s'
+says 2 '^runs 1 call-2 [0-9]{10} [0-9]{10} warm$'
+lacks 2 '^claim 1 call-2|^runs 1 dead'
+says 2 '^claim 1 call-12 8$'
+says 2 '^claim 2 other 6$'
+lacks 2 '^claim 1 gone'
+says 2 'of this builder, warm target/, builder 1 of 2\)$'
+lacks 3 'builder 1 of 2'
+left="$(grep -E '^(claim|ended)' "cas/objects/$(cat cas/refs/q)")"
+grep -qx 'claim 2 other 6' <<< "$left"
+grep -qEx 'ended 1 [0-9]{10}' <<< "$left"
+[ "$(wc -l <<< "$left")" = 2 ]
