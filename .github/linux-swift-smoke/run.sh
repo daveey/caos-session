@@ -88,10 +88,20 @@ grep -q '^exit: 0$' "$work/left/out/stdout"
 grep -q '^printed$' "$work/left/out/stdout"
 [ ! -e "$work/left/newtree/.build" ]
 cmp "$work/src/Package.resolved" "$work/left/newtree/Package.resolved"
+grep -q 'restored Package.resolved' "$work/left/out/stdout"
 
-# A changed pin stays.
+# What isn't a loss stays: another pin or hash, a link, a folder in the file's place.
+mkdir "$work/src/linked"
+ln -s ../Package.resolved "$work/src/linked/Package.resolved"
 call pin 'sed -i s/two/three/ Package.resolved' 30
 grep -q three "$work/pin/newtree/Package.resolved"
+[ -L "$work/pin/newtree/linked/Package.resolved" ]
+call hash 'sed -i "s/\"a\"/\"b\"/" Package.resolved' 30
+grep -q '"b"' "$work/hash/newtree/Package.resolved"
+call folder 'rm Package.resolved; mkdir Package.resolved; touch Package.resolved/x' 30
+grep -q '^exit: 0$' "$work/folder/out/stdout"
+[ -e "$work/folder/newtree/Package.resolved/x" ]
+for quiet in pin hash folder; do ! grep restored "$work/$quiet/out/stdout" || exit 1; done
 
 # The command gets at most 8 processors. This machine may not have more, so the limit
 # itself is tried with 1.

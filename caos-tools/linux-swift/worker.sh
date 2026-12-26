@@ -208,7 +208,7 @@ done < <(find "$WORK" -name .build -type d -prune -print0)
 # On Linux SwiftPM drops the pins of dependencies that a Package.swift has only for
 # Apple's systems, and without any it deletes the file. Such a loss is undone; a file
 # with a new or changed pin is the command's own work and stays.
-python3 - "$CAOS_CAS_DIR/resolved-root" "$WORK" <<'PY'
+python3 - "$CAOS_CAS_DIR/resolved-root" "$WORK" >> "$ERR_FILE" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 
@@ -216,18 +216,25 @@ def pins(path):
     data = json.loads(path.read_text())
     return (data.get("object") or data)["pins"]
 
+def lost_pins(before, after):
+    if not after.is_symlink() and not after.exists():
+        return after.parent.is_dir()
+    if after.is_symlink() or not after.is_file():
+        return False
+    old, new = pins(before), pins(after)
+    return len(new) < len(old) and all(pin in old for pin in new)
+
 tree, work = map(Path, sys.argv[1:])
 for before in tree.rglob("Package.resolved"):
-    after = work / before.relative_to(tree)
-    if not before.is_file() or not after.parent.is_dir():
+    if before.is_symlink() or not before.is_file():
         continue
+    name = before.relative_to(tree)
     try:
-        lost = not after.exists() or all(pin in pins(before) for pin in pins(after))
-    except (ValueError, KeyError, TypeError, AttributeError):
-        continue
-    if lost:
-        after.unlink(missing_ok=True)
-        shutil.copyfile(before, after)
+        if lost_pins(before, work / name):
+            shutil.copyfile(before, work / name)
+            print(f"\n[caos-tools/linux-swift: restored {name}, which lost pins on Linux]")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"\n[caos-tools/linux-swift: {name} not compared: {error}]")
 PY
 if command -v git >/dev/null 2>&1; then
   CLEAN_GIT="$TMP_BASE/caos-clean.git"
