@@ -193,10 +193,11 @@
               # A machine has 16 cores for 8 jobs.
               "CARGO_BUILD_JOBS=8"
               "CC=gcc"
-              # The builder stays after a call (builder.py). Under pressure it leaves
-              # once it has been idle for as long as a cold build takes.
+              # The builder stays after a call (builder.py). A job that finds no place
+              # may take its place once it has been idle this long: longer than the usual
+              # pause between two calls of one agent, as a cold build takes 4 to 5 minutes.
               "CAOS_RESIDENT=1"
-              "CAOS_RESIDENT_IDLE_SECS=180"
+              "CAOS_RESIDENT_IDLE_SECS=900"
               "CAOS_RESIDENT_MAX_SECS=43200"
             ];
           };
