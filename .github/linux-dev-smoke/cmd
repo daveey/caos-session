@@ -1,6 +1,10 @@
 set -e
 python3 -c 'import pytest, yaml, httpx, pydantic'
 for t in uv ruff node npm git rg jq curl sed awk patch make sqlite3; do "$t" --version > /dev/null; done
+# pytest-xdist: `-n auto` starts 8 workers, however many processors the machine has.
+mkdir /tmp/xdist
+printf 'import os\ndef test_workers():\n    assert os.environ["PYTEST_XDIST_WORKER_COUNT"] == "8"\n' > /tmp/xdist/test_workers.py
+pytest -n auto -q -p no:cacheprovider /tmp/xdist
 setsid --wait flock /tmp/lock true
 /usr/bin/setsid --version > /dev/null
 initdb -D /tmp/pg -U postgres > /dev/null
