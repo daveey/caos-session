@@ -234,15 +234,24 @@ def sync(tree, work):
 
 
 def snapshot(work, tree, result):
-    """Copy work without target/ and without ignored files that tree doesn't have."""
+    """Copy work without what is new in cargo's folders and without new ignored files."""
+    ours = set()  # cargo's folders that tree has files in
 
     def left_out(folder, names):
         def storable(path):
             mode = path.lstat().st_mode
             return stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
 
-        paths = [Path(folder, name) for name in names]
-        return [p.name for p in paths if p.name == ".git" or is_target(p) or not storable(p)]
+        out = []
+        for path in (Path(folder, name) for name in names):
+            if path.name == ".git" or not storable(path):
+                out.append(path.name)
+            elif Path(folder) in ours or is_target(path):
+                if os.path.lexists(tree / path.relative_to(work)):
+                    ours.add(path)
+                else:
+                    out.append(path.name)
+        return out
 
     shutil.copytree(work, result, symlinks=True, ignore=left_out)
     with tempfile.TemporaryDirectory(dir=BASE) as git_dir:
@@ -442,15 +451,14 @@ def call(number, result, keep_in_tmp, builder):
     count, size, folders = new_files(tree, saved)
     lap("clean")
     new_tree = CAS / f"new-tree-{number}"
-    too_much = count > MAX_NEW_FILES or size > MAX_NEW_BYTES
-    if too_much:
-        err += (
-            f"\n[caos-tools/linux-rust: NOTHING WAS SAVED to the session, also no changed file: the"
-            f" command left {count} new files, {size / 2**20:.0f} MB, most of it in"
-            f" {', '.join(folders)}. The limit is {MAX_NEW_FILES} files and"
-            f" {MAX_NEW_BYTES / 2**20:.0f} MB. Remove them at the end of the command, write them"
-            f" to /tmp, or name their folder in .gitignore.]\n"
-        ).encode()
+    note = ""
+    if count > MAX_NEW_FILES or size > MAX_NEW_BYTES:
+        note = (
+            f"FAILED: NOTHING WAS SAVED to the session, also no changed file. The command left"
+            f" {count} new files, {size / 2**20:.0f} MB, most of it in {', '.join(folders)}. The"
+            f" limit is {MAX_NEW_FILES} files and {MAX_NEW_BYTES / 2**20:.0f} MB. Remove them at"
+            f" the end of the command, write them to /tmp, or name their folder in .gitignore.\n"
+        )
         (result / "failed").write_text("too many new files to save\n")
     else:
         caos("put", saved, new_tree)
@@ -462,10 +470,10 @@ def call(number, result, keep_in_tmp, builder):
     if builder:
         cache += f", builder {builder} of 2"
     (result / "stdout").write_bytes(
-        b"exit: %d\nstdout:\n%b\nstderr:\n%b\ntiming: %b (%b)\n"
-        % (code, out, err, ", ".join(laps).encode(), cache.encode())
+        b"%bexit: %d\nstdout:\n%b\nstderr:\n%b\ntiming: %b (%b)\n"
+        % (note.encode(), code, out, err, ", ".join(laps).encode(), cache.encode())
     )
-    if not too_much:
+    if not note:
         (result / "root").symlink_to(new_tree)
 
 

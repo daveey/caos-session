@@ -329,7 +329,7 @@ says 14 'warm target/'
 lacks 14 'Compiling'
 [ "$(ls cas/new-tree-14/target)" = notes ]
 # Too much to save: the call says so, and the session keeps its files.
-says 15 'NOTHING WAS SAVED.* 20001 new files, 0 MB, most of it in out/many\.'
+says 15 '^FAILED: NOTHING WAS SAVED.* 20001 new files, 0 MB, most of it in out/many\.'
 [ -e cas/done/15/failed ]
 [ ! -e cas/done/15/root ]
 [ ! -e cas/new-tree-15 ]
