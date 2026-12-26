@@ -137,10 +137,13 @@ choose() {
       [ $((now - ended[3])) -lt "$WARM" ]; then
       builder=3
     fi
-  elif [ "${count[2]}" = 0 ] && { [ $((now - ended[2])) -lt "$WARM" ] || [ -n "$late" ]; }; then
+  elif [ "${count[2]}" = 0 ] && [ $((now - ended[2])) -lt "$WARM" ]; then
     builder=2
-  elif [ "${count[3]}" = 0 ] && { [ $((now - ended[3])) -lt "$WARM" ] ||
-    { [ "${count[2]}" != 0 ] && [ "$waits" -ge 2 ]; }; }; then
+  elif [ "${count[3]}" = 0 ] && [ $((now - ended[3])) -lt "$WARM" ]; then
+    builder=3
+  elif [ "${count[2]}" = 0 ] && [ -n "$late" ]; then
+    builder=2
+  elif [ "${count[2]}" != 0 ] && [ "${count[3]}" = 0 ] && [ "$waits" -ge 2 ]; then
     builder=3
   elif [ -n "$late" ]; then
     # All are busy: the shortest queue, or the one whose first call has run longer.
