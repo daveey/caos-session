@@ -509,12 +509,13 @@ def call(number, result, keep_in_tmp, builder):
         cache += f", builder {builder} of 2"
     if code == 0 and CARGO_FAILED.search(out + b"\n" + err):
         # `cargo test | tail` and `cargo test; echo done` lose cargo's exit code.
-        failed = "the output reports a cargo failure, though the command's exit code is 0"
+        # Only a hint: some tests fail on purpose, and `| grep` can hide the text.
         notes += (
-            f"[caos-tools/linux-rust: {failed}. A pipe or a later command hides cargo's code:"
-            f" begin with `set -eo pipefail`.]\n"
+            "[caos-tools/linux-rust: exit code 0, but the output shows a cargo failure. If it"
+            " wasn't meant to fail: a pipe or a later command hides cargo's exit code. Use"
+            " `set -o pipefail` when you pipe a test.]\n"
         )
-        cache += ", CARGO FAILED"
+        cache += ", cargo printed a failure"
     (result / "stdout").write_bytes(
         b"%bexit: %d\nstdout:\n%b\nstderr:\n%b\n%btiming: %b (%b)\n"
         # A path need not be UTF-8.
