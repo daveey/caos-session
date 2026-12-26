@@ -51,6 +51,12 @@ if [ -e "$CAOS_CAS_DIR/args/timeout" ]; then
   fi
 fi
 
+# Many calls share a machine, and the engine sets no limit. Test runners start one
+# worker per processor, so the command gets only this many. That stops accidental
+# load, not a command that wants more. Node's os.cpus() and Python's os.cpu_count()
+# still count all of the machine's.
+MAX_CPUS=8
+
 ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
 caos resolve "$ROOT_HASH" "" "$CAOS_CAS_DIR/resolved-root"
 if [ "$(caos kind "$CAOS_CAS_DIR/resolved-root")" != "tree" ]; then
@@ -93,11 +99,12 @@ OUT_FILE="$TMP_BASE/caos-linux-dev.stdout"
 ERR_FILE="$TMP_BASE/caos-linux-dev.stderr"
 RC_FILE="$TMP_BASE/caos-linux-dev.rc"
 
-python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" <<'PY'
-import os, signal, subprocess, sys, threading
+python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" "$MAX_CPUS" <<'PY'
+import os, random, signal, subprocess, sys, threading, time
 
 run_cwd, cmd, out_path, err_path, rc_path = sys.argv[1:6]
 limit = int(sys.argv[6])
+max_cpus = int(sys.argv[7])
 MAX_BYTES = 100_000
 out_buf = bytearray()
 err_buf = bytearray()
@@ -116,6 +123,38 @@ def drain(stream, sink):
             stream.close()
         except OSError:
             pass
+
+def busy_times():
+    """Processor -> the time that it has worked so far, for all containers of the machine."""
+    times = {}
+    with open("/proc/stat") as f:
+        for line in f:
+            name, *fields = line.split()
+            if name.startswith("cpu") and name[3:].isdigit():
+                # user, nice, system, irq, softirq, steal: all but idle and iowait.
+                times[int(name[3:])] = sum(int(fields[i]) for i in (0, 1, 2, 5, 6, 7))
+    return times
+
+def limit_cpus():
+    """Keep to the `max_cpus` least busy processors. The command inherits it."""
+    allowed = os.sched_getaffinity(0)
+    if len(allowed) <= max_cpus:
+        return
+    before = busy_times()
+    time.sleep(0.2)
+    after = busy_times()
+    # In steps of a quarter of the time (5 ticks of 10 ms), and random among equals:
+    # calls that start together would otherwise follow the same small differences.
+    order = sorted(
+        allowed, key=lambda cpu: ((after.get(cpu, 0) - before.get(cpu, 0)) // 5, random.random())
+    )
+    os.sched_setaffinity(0, order[:max_cpus])
+
+try:
+    limit_cpus()
+except (OSError, ValueError, IndexError) as error:
+    # Better a call without the limit than none.
+    err_buf.extend(f"[caos-tools/linux-dev: no processor limit: {error}]\n".encode())
 
 proc = subprocess.Popen(
     ["/bin/bash", "-c", cmd],
