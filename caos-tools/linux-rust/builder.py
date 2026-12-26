@@ -33,6 +33,10 @@ QUEUE_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 MAX_OUTPUT = 100_000
 # A machine has 200 GB for up to 8 jobs, images and builds.
 MAX_TARGET_BYTES = 15 * 2**30
+# What a call may add to the session. Each file is sent on its own, and the server reads
+# all of them again for a root that isn't a source tree.
+MAX_NEW_BYTES = 512 * 2**20
+MAX_NEW_FILES = 20_000
 # /cas keeps every tree that a call fetched, and only a new container clears it.
 MAX_CALLS = 100
 # The runner stops this container at CAOS_RESIDENT_MAX_SECS, also in the middle of a call.
@@ -177,8 +181,18 @@ def remove(path):
 
 
 def is_target(path):
-    """Whether a directory is cargo's own: cargo marks each target/ with this file."""
-    return path.name == "target" and is_dir(path) and (path / "CACHEDIR.TAG").is_file()
+    """Whether a directory is cargo's own, whatever its name: cargo marks it with a file.
+
+    With CARGO_TARGET_DIR=target/web the mark is in target/web. A target/ that holds
+    nothing but such directories counts too.
+    """
+    if not is_dir(path):
+        return False
+    tag = path / "CACHEDIR.TAG"
+    if tag.is_file():
+        return b"cargo" in tag.read_bytes()
+    inside = list(path.iterdir()) if path.name == "target" else []
+    return bool(inside) and all(map(is_target, inside))
 
 
 def same(a, b):
@@ -242,6 +256,23 @@ def snapshot(work, tree, result):
         name = os.fsdecode(raw).rstrip("/")
         if name and not os.path.lexists(tree / name):
             remove(result / name)
+
+
+def new_files(tree, saved):
+    """The number and bytes of the files that tree doesn't have, and where most bytes are."""
+    count = size = 0
+    folders = {}
+    for folder, _, names in os.walk(saved):
+        here = Path(folder).relative_to(saved)
+        for name in names:
+            if os.path.lexists(tree / here / name):
+                continue
+            count += 1
+            length = os.lstat(os.path.join(folder, name)).st_size
+            size += length
+            top = "/".join(here.parts[:3]) or "."
+            folders[top] = folders.get(top, 0) + length
+    return count, size, sorted(folders, key=folders.get, reverse=True)[:3]
 
 
 def end_leftovers():
@@ -349,10 +380,16 @@ def prepare_rustup(cwd):
 
 
 def target_bytes():
-    total = 0
+    total, targets = 0, []
     for folder, _, names in os.walk(WORK):
-        if "target" in Path(folder).relative_to(WORK).parts:
-            total += sum(os.lstat(os.path.join(folder, name)).st_blocks * 512 for name in names)
+        path = Path(folder)
+        if targets and path.is_relative_to(targets[-1]):
+            pass
+        elif is_target(path):
+            targets.append(path)
+        else:
+            continue
+        total += sum(os.lstat(os.path.join(folder, name)).st_blocks * 512 for name in names)
     return total
 
 
@@ -402,10 +439,24 @@ def call(number, result, keep_in_tmp, builder):
     saved = BASE / "saved"
     remove(saved)
     snapshot(WORK, tree, saved)
+    count, size, folders = new_files(tree, saved)
     lap("clean")
     new_tree = CAS / f"new-tree-{number}"
-    caos("put", saved, new_tree)
+    too_much = count > MAX_NEW_FILES or size > MAX_NEW_BYTES
+    if too_much:
+        err += (
+            f"\n[caos-tools/linux-rust: NOTHING WAS SAVED to the session, also no changed file: the"
+            f" command left {count} new files, {size / 2**20:.0f} MB, most of it in"
+            f" {', '.join(folders)}. The limit is {MAX_NEW_FILES} files and"
+            f" {MAX_NEW_BYTES / 2**20:.0f} MB. Remove them at the end of the command, write them"
+            f" to /tmp, or name their folder in .gitignore.]\n"
+        ).encode()
+        (result / "failed").write_text("too many new files to save\n")
+    else:
+        caos("put", saved, new_tree)
     lap("save")
+    if count:
+        laps[-1] += f" for {count} new files, {size / 2**20:.1f} MB"
 
     cache = f"call {number} of this builder, {'warm' if had_target else 'empty'} target/"
     if builder:
@@ -414,7 +465,8 @@ def call(number, result, keep_in_tmp, builder):
         b"exit: %d\nstdout:\n%b\nstderr:\n%b\ntiming: %b (%b)\n"
         % (code, out, err, ", ".join(laps).encode(), cache.encode())
     )
-    (result / "root").symlink_to(new_tree)
+    if not too_much:
+        (result / "root").symlink_to(new_tree)
 
 
 def main():
