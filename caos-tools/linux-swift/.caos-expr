@@ -1,6 +1,6 @@
 HELP=<<END
-Run a Swift command (`bash -c`, bounded 1500s timeout) on Linux x86_64 over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`): Swift 6.4 (`swift build`, `swift test --filter <Name>`), `clang`, `git`, `python3`, `curl`, `jq` and `rg`. For packages, or parts of them, that need no Apple framework: AppKit, UIKit, SwiftUI, Xcode and the Simulator exist only on the Macs (`caos-tools/macos-xcode`). Each call builds from scratch, so put a build and its tests into one call. `.build/` and other new `.gitignore`-matched files are not saved to the session.
-@param cmd Shell command to execute (`bash -c`), such as `swift test --filter <Name>`.
+Run a Swift command (`bash -c`, bounded 1500s timeout) on Linux x86_64 over an imported source-tree commit layer (`root="sources/<repo>/<layer>"`): Swift 6.4 (`swift build`, `swift test --filter <Name>`), `clang`, `git`, `python3`, `curl`, `jq` and `rg`. For packages, or parts of them, that need no Apple framework: AppKit, UIKit, SwiftUI, Xcode and the Simulator exist only on the Macs (`caos-tools/macos-xcode`). Each call builds from scratch, so put a build and its tests into one call. The command gets 8 processors: pass `--jobs 8` to `swift build` and `swift test`, or Swift starts a compiler for each processor of the machine and needs twice the memory. `.build/` and other new `.gitignore`-matched files are not saved to the session.
+@param cmd Shell command to execute (`bash -c`), such as `swift test --jobs 8 --filter <Name>`.
 @param {string} [cwd] Optional relative subdirectory inside `root`, such as the package's folder.
 @writer
 @root
