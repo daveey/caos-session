@@ -113,6 +113,8 @@ def drain(stream, sink):
 proc = subprocess.Popen(
     ["/bin/bash", "-c", cmd],
     cwd=run_cwd,
+    # Swift colours its errors even into a file, so `grep "error: "` would miss them.
+    env={**os.environ, "NO_COLOR": "1"},
     stdin=subprocess.DEVNULL,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
