@@ -64,7 +64,11 @@ job 6 nested 'cargo build' crates/new
 job 7 one 'ls; echo x > /tmp/pg; mkdir /tmp/closed; touch /tmp/closed/x; chmod 555 src /tmp/closed; chmod 000 src/answer.rs
   mkfifo pipe; git config --global a.b leak; echo broken > "$CARGO_HOME/config.toml"; rustup set profile complete; exit 124'
 job 8 two "ls /tmp; git config --global a.b; rustup show profile; $test"
-job 9 one 'sleep 60'
+job 9 one 'sleep 90'
+# Playwright's own Chromium: started by Playwright, and by a program without our environment.
+job 10 one 'mkdir /tmp/web && cd /tmp/web && npm install --silent --no-save playwright@1.65.2 && npx playwright install chromium > /dev/null
+  node -e "require(\"playwright\").chromium.launch().then(async b => { const p = await b.newPage(); console.log(\"browser says\", await p.evaluate(() => 6 * 7)); await b.close(); })"
+  env -i PATH="$PATH" HOME=/tmp "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom "data:text/html,<p>own browser says 42" 2> /dev/null'
 cp -R jobs/1 cas/args
 printf 0123456789abcdef > cas/args/builder
 echo 'worker:x:1000:1000::/tmp:/bin/bash' > passwd
@@ -74,7 +78,7 @@ in_image() {
   # DOCKER_ARGS: for a machine that reaches the network only through a proxy.
   # shellcheck disable=SC2086
   docker run --rm ${DOCKER_ARGS:-} --user 1000:1000 --ulimit nofile=1024:4096 --tmpfs /tmp:mode=1777,exec -e PATH=/smoke:/bin \
-    -e LINUX_RUST_TIMEOUT=20 -v "$here:/smoke:ro" -v "$tool:/tool:ro" \
+    -e LINUX_RUST_TIMEOUT=60 -v "$here:/smoke:ro" -v "$tool:/tool:ro" \
     -v "$work/passwd:/etc/passwd:ro" -v "$work/src:/src:ro" -v "$work/jobs:/jobs:ro" \
     -v "$work/${CAS:-cas}:/cas" -e SMOKE_LAZY="${LAZY:-}" --entrypoint "/bin/$2" "$1" "/tool/$3"
 }
@@ -114,7 +118,7 @@ in_image "$1" bash worker.sh
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in 1 2 3 4 5 6 7 8 9; do
+for n in 1 2 3 4 5 6 7 8 9 10; do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -155,4 +159,6 @@ says 8 '^answer 43$'
 says 8 '^minimal$'
 lacks 8 '^(pg|closed|leak)$'
 says 9 '^exit: 124$'
-says 9 'stopped after 20s'
+says 9 'stopped after 60s'
+says 10 '^browser says 42$'
+says 10 'own browser says 42'
