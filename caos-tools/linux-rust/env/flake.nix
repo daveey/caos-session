@@ -72,7 +72,8 @@
             pkgs.nodejs_22
             # rustup, not a fixed toolchain: every repository names its own.
             pkgs.rustup
-            pkgs.stdenv.cc
+            pkgs.cargo-nextest
+            moldCc
             pkgs.cmake
             pkgs.ninja
             pkgs.perl
