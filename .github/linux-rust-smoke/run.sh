@@ -173,7 +173,7 @@ builder_of() {
   if [ -e "$dir/wait" ]; then
     got='wait'
     grep -qx -- '--expected=before' "$dir/wait"
-    grep -qEx -- '--timeout=[1-9][0-9]?' "$dir/wait"
+    grep -qEx -- '--timeout=[1-9][0-9]{0,2}' "$dir/wait"
     grep -qx -- '--then:hash=again-oid' "$dir/wait"
     grep -qx -- '--base:hash=first-oid' "$dir/again"
     grep -qx -- "--sent=$((now - age))" "$dir/again"
@@ -198,20 +198,25 @@ queues=0
 builder_of 1 0
 builder_of 1 0 'ended 1 5000'
 builder_of 1 0 'claim 1 old 1801'
-builder_of wait 0 'claim 1 a 10'
-builder_of wait 59 'claim 1 a 100' 'claim 1 b 50' 'ended 2 901'
+builder_of wait 0 'claim 1 a 10' 'ended 1 20'
+builder_of wait 50 'claim 1 a 100' 'claim 1 b 50' 'ended 1 110' 'ended 2 901'
 # The second builder: at once while it is warm, else after a minute.
 builder_of 2 0 'claim 1 a 10' 'ended 2 100'
 builder_of 2 0 'ended 1 2000' 'ended 2 100'
 builder_of 1 0 'ended 1 300' 'ended 2 100'
-builder_of 2 60 'claim 1 a 70'
+builder_of 2 60 'claim 1 a 70' 'ended 1 80'
+builder_of 2 60 'claim 1 a 1000' 'ended 1 1010' # warm when its long call began
+# While the first builds from an empty target/, after five minutes.
+builder_of wait 285 'claim 1 a 310'
+builder_of wait 60 'claim 1 a 70' 'ended 1 970'
+builder_of 2 300 'claim 1 a 310'
 builder_of 1 0 'claim 2 a 10'
 # Both are busy: never a third.
 builder_of wait 0 'claim 1 a 10' 'claim 2 b 10'
-builder_of 1 60 'claim 1 a 90' 'claim 2 b 80'
-builder_of 2 60 'claim 1 a 80' 'claim 2 b 90'
-builder_of 2 60 'claim 1 a 90' 'claim 2 b 80' 'claim 1 c 70'
-RACE=1 builder_of 2 60 'claim 1 a 70'
+builder_of 1 60 'ended 1 95' 'claim 1 a 90' 'claim 2 b 80'
+builder_of 2 60 'ended 1 95' 'claim 1 a 80' 'claim 2 b 90'
+builder_of 2 60 'ended 1 95' 'claim 1 a 90' 'claim 2 b 80' 'claim 1 c 70'
+RACE=1 builder_of 2 60 'claim 1 a 70' 'ended 1 80'
 NO_REFS=1 builder_of 1 0 'claim 1 a 70'
 
 in_image "$1" bash worker.sh

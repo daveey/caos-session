@@ -8,11 +8,14 @@
 #
 # A repository has two queues, and each at most two builders. The second one costs a
 # place on the machines and starts with an empty target/, so a call waits up to
-# SECOND_AFTER seconds for the first. That wait is a continuation (`caos ref-then`): this
+# SECOND_AFTER seconds for the first, or COLD_AFTER while the first itself builds from an
+# empty target/: a second full build beside it would slow both down, and would rarely
+# end earlier than the first one's plus a warm build. That wait is a continuation (`caos ref-then`): this
 # script ends, and runs again when the queue has changed or the time is over.
 set -euo pipefail
 sent=$EPOCHSECONDS
 SECOND_AFTER=60
+COLD_AFTER=300
 # So long after its last call a builder counts as warm. The server takes its place away
 # earlier only when jobs wait for one (CAOS_RESIDENT_IDLE_SECS in env/flake.nix).
 WARM=900
@@ -59,15 +62,17 @@ write_queue() { # <line>...; fails if another call was faster
   caos ref-set "$queue" "--new=$new" "--expected=$head"
 }
 
-# Sets builder to 1 or 2, or to nothing if the call should wait.
+# Sets builder to 1 or 2, or to nothing if the call should wait until `patience` seconds
+# after it was sent.
 choose() {
   local kind which id time now=$EPOCHSECONDS late=
-  local count=(0 0 0) first=(0 0 0) warm=("" "" "")
+  local count=(0 0 0) first=(0 0 0) ended=(0 0 0) warm=("" "" "")
   kept=()
   for line in "${lines[@]}"; do
     read -r kind which id time <<< "$line"
     if [ "$kind" = ended ]; then
       kept+=("$line")
+      ended[which]=$id
       if [ $((now - id)) -lt "$WARM" ]; then warm[which]=yes; fi
     elif [ $((now - time)) -lt "$STALE" ]; then
       kept+=("$line")
@@ -75,7 +80,10 @@ choose() {
       count[which]=$((count[which] + 1))
     fi
   done
-  if [ $((now - sent)) -ge "$SECOND_AFTER" ]; then late=yes; fi
+  # builder.py sets a claim's time anew when its call starts.
+  patience=$SECOND_AFTER
+  if [ $((first[1] - ended[1])) -ge "$WARM" ]; then patience=$COLD_AFTER; fi
+  if [ $((now - sent)) -ge "$patience" ]; then late=yes; fi
   builder=
   if [ "${count[1]}" = 0 ] && { [ -n "${warm[1]}" ] || [ "${count[2]}" != 0 ] || [ -z "${warm[2]}" ]; }; then
     builder=1
@@ -108,9 +116,9 @@ send() { # <queue's name>
     if ! read_queue; then builder=1; break; fi
     choose
     if [ -z "$builder" ]; then
-      left=$((sent + SECOND_AFTER - EPOCHSECONDS))
+      left=$((sent + patience - EPOCHSECONDS))
       if [ "$left" -lt 1 ]; then left=1; fi
-      if [ "$left" -gt "$SECOND_AFTER" ]; then left=$SECOND_AFTER; fi
+      if [ "$left" -gt "$patience" ]; then left=$patience; fi
       # The first run's own arguments every time, so that they don't pile up.
       first_args="${first_args:-$(caos hash /cas/args)}"
       again="$(caos curry "--base:hash=$first_args" "--first-args=$first_args" "--queue=$1" "--sent=$sent")"
