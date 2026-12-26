@@ -249,7 +249,8 @@ def sync(tree, work):
 def snapshot(work, tree, result):
     """Copy work without what is new in cargo's folders and without new ignored files.
 
-    Returns the paths left out of cargo's folders whose name doesn't tell that they are.
+    Returns the paths left out of cargo's folders that the caller may miss: those not in
+    a target/, and those beside files of tree. What looks like cargo's own comes last.
     """
     ours = set()  # cargo's folders that tree has files in
     unexpected = []
@@ -269,7 +270,7 @@ def snapshot(work, tree, result):
                     ours.add(path)
                 else:
                     out.append(path.name)
-                    if "target" not in inside.parts:
+                    if "target" not in inside.parts or Path(folder) in ours:
                         unexpected.append(str(inside))
         return out
 
@@ -285,7 +286,8 @@ def snapshot(work, tree, result):
         name = os.fsdecode(raw).rstrip("/")
         if name and not os.path.lexists(tree / name):
             remove(result / name)
-    return unexpected
+    own = {"debug", "release", "doc", "CACHEDIR.TAG"}
+    return sorted(unexpected, key=lambda p: Path(p).name in own or Path(p).name.startswith("."))
 
 
 def new_files(tree, saved):
@@ -453,7 +455,7 @@ def call(number, result, keep_in_tmp, builder):
     if target_bytes() > MAX_TARGET_BYTES:
         shutil.rmtree(WORK)
     sync(tree, WORK)
-    had_target = target_bytes() > 0
+    had_target = any(stays(Path(folder, name)) for folder, names, _ in os.walk(WORK) for name in names)
     lap("copy")
     prepare_rustup(WORK / cwd)
     lap("toolchain")
@@ -481,8 +483,8 @@ def call(number, result, keep_in_tmp, builder):
         failure = (
             f"FAILED: NOTHING WAS SAVED to the session, also no changed file. The command left"
             f" {files}, most of it in {', '.join(folders)}. The limit is {MAX_NEW_FILES} files"
-            f" and {MAX_NEW_BYTES / 2**20:.0f} MB. Remove them at the end of the command, write"
-            f" them to /tmp, or name their folder in .gitignore.\n"
+            f" and {MAX_NEW_BYTES / 2**20:.0f} MB. Remove or restore them at the end of the"
+            f" command, write them to /tmp, or name their folder in .gitignore.\n"
         )
         # At both ends: a long output is cut at its start.
         notes += failure
