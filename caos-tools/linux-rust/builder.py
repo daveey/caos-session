@@ -1,4 +1,5 @@
-"""The resident builder of caos-tools/linux-rust: one per repository, one call at a time.
+"""A resident builder of caos-tools/linux-rust: at most two for each queue of a repository,
+one call at a time.
 
 What stays between calls: crates and toolchains (CARGO_HOME, RUSTUP_HOME), and WORK, the
 checkout with its target/ directories. Cargo decides by a file's path and time whether to
@@ -9,6 +10,7 @@ whose content differs from its own tree.
 import ctypes
 import filecmp
 import os
+import random
 import resource
 import shutil
 import signal
@@ -41,6 +43,7 @@ RUSTUP_HOME = Path(os.environ.get("RUSTUP_HOME", "/tmp/rustup"))
 KEEP_IN_TMP = {"linux-rust", "cargo", "rustup", "uv-cache", "npm-cache"}
 KEEP_IN_CARGO_HOME = {"registry", "git", ".global-cache", ".package-cache", ".package-cache-mutate"}
 LEAVE = 10
+queue_reads = 0  # /cas paths are written once
 PR_SET_CHILD_SUBREAPER = 36
 
 
@@ -60,6 +63,67 @@ def caos(*args):
 def text_arg(name):
     caos("get", ARGS / name)
     return (ARGS / name).read_text()
+
+
+def update_queue(change):
+    """Apply change to the lines of the call's queue (worker.sh explains them).
+
+    Never fails a call: a claim that stays only makes later calls choose worse.
+    """
+    global queue_reads
+    ref = text_arg("queue")
+    for _ in range(10):
+        queue_reads += 1
+        at = CAS / f"queue-{queue_reads}"
+        status = subprocess.run(["caos", "ref-get", ref, str(at)], timeout=60).returncode
+        if status not in (0, 2):
+            break
+        head = caos("hash", at) if status == 0 else "absent"
+        text = caos("cat-object", head) if status == 0 else ""
+        lines = [x for x in text.splitlines() if x.startswith(("claim ", "ended "))]
+        with tempfile.TemporaryDirectory(dir=BASE) as folder:
+            tree, commit = Path(folder, "tree"), Path(folder, "commit")
+            tree.touch()
+            who = f"linux-rust <linux-rust@caos> {time.time():.0f} +0000"
+            commit.write_text(
+                f"tree {caos('put-object', 'tree', tree)}\nauthor {who}\ncommitter {who}\n\n"
+                + "\n".join(["linux-rust queue", "", *change(lines), ""])
+            )
+            new = caos("put-object", "commit", commit)
+        command = ["caos", "ref-set", ref, f"--new={new}", f"--expected={head}"]
+        if subprocess.run(command, timeout=60).returncode == 0:
+            return
+        time.sleep(random.uniform(0.1, 0.5))
+    print("the queue's claims could not be updated", flush=True)
+
+
+def note(event):
+    """Tell the queue about this call: it "starts", or it "ends", or it ends and so does
+    this builder ("leaves")."""
+    if not os.path.lexists(ARGS / "claim"):
+        return
+    try:
+        builder, name = text_arg("claim").split()
+
+        def change(lines):
+            now = int(time.time())
+            split = [line.split() for line in lines]
+            mine = [i for i, words in enumerate(split) if words[:3] == ["claim", builder, name]]
+            if event != "starts":
+                gone = [i for i, words in enumerate(split) if words[:2] == ["ended", builder]]
+                kept = [x for i, x in enumerate(lines) if i not in mine + gone]
+                return [*kept, f"ended {builder} {now}"] if event == "ends" else kept
+            # Calls come in the order of their claims, so those before this one are over.
+            over = range(mine[0] + 1) if mine else ()
+            kept = [
+                x for i, x in enumerate(lines)
+                if i not in over or split[i][:2] != ["claim", builder]
+            ]
+            return [f"claim {builder} {name} {now}", *kept]
+
+        update_queue(change)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as why:
+        print(f"the queue's claims could not be updated: {why}", flush=True)
 
 
 def is_dir(path):
@@ -154,7 +218,7 @@ def end_leftovers():
             os.waitpid(pid, 0)
 
 
-def run(cmd, cwd):
+def run(cmd, cwd, limit):
     """Run cmd and return its exit code and the end of its stdout and stderr."""
     timed_out = False
     process = subprocess.Popen(
@@ -176,7 +240,7 @@ def run(cmd, cwd):
     for reader in readers:
         reader.start()
     try:
-        code = process.wait(timeout=TIMEOUT)
+        code = process.wait(timeout=limit)
     except subprocess.TimeoutExpired:
         code, timed_out = 124, True
     end_leftovers()
@@ -184,7 +248,7 @@ def run(cmd, cwd):
         reader.join(timeout=2)
     out, err = (bytes(tail[-MAX_OUTPUT:]) for tail in tails)
     if timed_out:
-        err += f"\n[caos-tools/linux-rust: stopped after {TIMEOUT:.0f}s]\n".encode()
+        err += f"\n[caos-tools/linux-rust: stopped after {limit:.0f}s]\n".encode()
     return code, out, err
 
 
@@ -267,6 +331,9 @@ def call(number, result, keep_in_tmp):
         last = now
 
     cmd = text_arg("cmd")
+    limit = TIMEOUT
+    if os.path.lexists(ARGS / "timeout"):
+        limit = min(limit, int(text_arg("timeout")))  # worker.sh has checked it
     tree = CAS / f"tree-{number}"
     caos("resolve", caos("hash", ARGS / "root"), "", tree)
     caos("get", "-r", tree)
@@ -288,7 +355,7 @@ def call(number, result, keep_in_tmp):
     prepare_rustup(WORK / cwd)
     lap("toolchain")
 
-    code, out, err = run(cmd, WORK / cwd)
+    code, out, err = run(cmd, WORK / cwd, limit)
     open_up(WORK)
     clean_up(keep_in_tmp)
     lap("command")
@@ -302,6 +369,8 @@ def call(number, result, keep_in_tmp):
     lap("save")
 
     cache = f"call {number} of this builder, {'warm' if had_target else 'empty'} target/"
+    if os.path.lexists(ARGS / "claim"):
+        cache += f", builder {text_arg('claim').split()[0]} of 2"
     (result / "stdout").write_bytes(
         b"exit: %d\nstdout:\n%b\nstderr:\n%b\ntiming: %b (%b)\n"
         % (code, out, err, ", ".join(laps).encode(), cache.encode())
@@ -324,14 +393,20 @@ def main():
         result = BASE / "result"
         remove(result)
         result.mkdir()
+        note("starts")
         try:
             call(number, result, keep_in_tmp)
         except Refused as why:
             (result / "stdout").write_text(f"caos-tools/linux-rust: {why}\n")
             (result / "failed").write_text("refused\n")
+        except BaseException:
+            note("leaves")
+            raise
         caos("put", result, CAS / "out")
         if number >= MAX_CALLS or time.monotonic() - started > MAX_AGE:
+            note("leaves")
             return
+        note("ends")
         status = subprocess.run(["caos", "next"]).returncode
         if status == LEAVE:
             return

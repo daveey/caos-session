@@ -4,7 +4,7 @@
 set -euo pipefail
 case "$1" in
   kind) case "$2" in */root) echo commit ;; *) echo tree ;; esac ;;
-  hash) cat "$2" ;;
+  hash) if [ -d "$2" ]; then echo args-oid; else cat "$2"; fi ;;
   get)
     # Only a call of worker.sh fetches its tree piece by piece.
     if [ -n "${SMOKE_LAZY:-}" ] && [[ "$2" = /cas/tree* ]]; then
@@ -27,5 +27,27 @@ case "$1" in
     cp -R "/jobs/$((n + 1))" /cas/args ;;
   prepare-request) shift; printf '%s\n' "$@" > /cas/request; echo request-oid ;;
   run-request-then) [ "$2" = request-oid ] ;;
+  # A ref is a file that holds an object's name.
+  ref-get)
+    if [ -n "${SMOKE_NO_REFS:-}" ]; then exit 1; fi
+    if [ ! -e "/cas/refs/${2##*/}" ]; then exit 2; fi
+    if [ -e "$3" ]; then echo "$3 already exists" >&2; exit 1; fi
+    cp "/cas/refs/${2##*/}" "$3" ;;
+  ref-set)
+    mkdir -p /cas/refs
+    held="$(cat "/cas/refs/${2##*/}" 2>/dev/null || echo absent)"
+    if [ "$4" != "--expected=$held" ]; then echo "$2 holds $held" >&2; exit 1; fi
+    # Another call is faster once.
+    if [ -e /cas/race ]; then mv /cas/race "/cas/refs/${2##*/}"; exit 1; fi
+    printf %s "${3#--new=}" > "/cas/refs/${2##*/}" ;;
+  put-object)
+    mkdir -p /cas/objects
+    name="$(sha1sum < "$3")"
+    name="${name%% *}"
+    { echo "$2 $(wc -c < "$3")"; cat "$3"; } > "/cas/objects/$name"
+    echo "$name" ;;
+  cat-object) cat "/cas/objects/$2" ;;
+  curry) shift; printf '%s\n' "$@" > /cas/again; echo again-oid ;;
+  ref-then) shift; printf '%s\n' "$@" > /cas/wait ;;
   *) echo "caos stand-in: unexpected: $*" >&2; exit 2 ;;
 esac
