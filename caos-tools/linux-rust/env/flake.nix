@@ -18,7 +18,16 @@
             ps.pyyaml
             ps.httpx
             ps.pydantic
+            ps.pytest-xdist
           ]);
+          # gcc with mold as its `ld`, inside nixpkgs' wrapper, which gives a program the
+          # paths of the /nix/store libraries it links. mold-unwrapped: pkgs.mold is itself
+          # such a wrapper.
+          moldCc = pkgs.stdenv.cc.override {
+            bintools = pkgs.stdenv.cc.bintools.overrideAttrs {
+              ld = "${pkgs.mold-unwrapped}/bin/ld.mold";
+            };
+          };
           # Chromium's own sandbox needs user namespaces, which a job doesn't have. Playwright
           # starts it without; this is for programs that start it themselves.
           chromiumNoSandbox = pkgs.writeShellScriptBin "chromium-no-sandbox" ''
