@@ -70,8 +70,9 @@ job() { # <n> <tree> <cmd>
 job 1 one 'rm Package.resolved; swift test 2>&1; code=$?; for t in git curl jq rg clang awk; do "$t" --version > /dev/null || exit 1; done; ls -A; echo changed > file
   echo x > /tmp/leftover; git config --global a.b leak; (setsid sleep 1000 > /dev/null 2>&1 &); exit $code'
 # The same tree again: .build/ and SwiftPM's cache are there, the rest is gone.
-job 2 one 'swift test 2>&1; code=$?; ls -A /tmp; ls /tmp/swiftpm-cache; git config --global a.b; cat /proc/[0-9]*/comm; exit $code'
-job 3 two 'swift test 2>&1; code=$?; ls; exit $code'
+# (The made-up Package.resolved goes first: SwiftPM can't read it.)
+job 2 one 'rm Package.resolved; swift test 2>&1; code=$?; ls -A /tmp; ls /tmp/swiftpm-cache; git config --global a.b; cat /proc/[0-9]*/comm; exit $code'
+job 3 two 'rm Package.resolved; swift test 2>&1; code=$?; ls; exit $code'
 job 4 one 'sleep 60'
 printf 2 > jobs/4/timeout
 # What a command prints before it leaves a program running arrives, and a
