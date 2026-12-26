@@ -15,6 +15,7 @@
           pkgs = import nixpkgs { inherit system; };
           pyEnv = pkgs.python312.withPackages (ps: [
             ps.pytest
+            ps.pytest-xdist
             ps.pyyaml
             ps.httpx
             ps.pydantic
