@@ -3,5 +3,5 @@ Search with a regular expression (Rust regex syntax, line-based). `root` is what
 @param pattern The regular expression to search for.
 @root
 END
-IMAGE=run --base:@@=github:softmax-universe/caos?rev=01e8129b622ef4a18b0fd3df87d7366bd106c8ec&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
+IMAGE=run --base:@@=github:softmax-universe/caos?rev=0a3a064446d58faea652586a338049bb78a3b79b&dir=caos-core/flake-builder --in:@=env --lock:@=flake.lock
 curry --base=$IMAGE --worker1:@=worker.sh --help=$HELP
