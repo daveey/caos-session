@@ -29,6 +29,7 @@ TIMEOUT = float(os.environ.get("LINUX_RUST_TIMEOUT", "1500"))
 # For each step of our own: a download that hangs must not block the repository's queue.
 STEP_TIMEOUT = 600
 QUEUE_TIMEOUT = 20
+QUEUE_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 MAX_OUTPUT = 100_000
 # A machine has 200 GB for up to 8 jobs, images and builds.
 MAX_TARGET_BYTES = 15 * 2**30
@@ -80,7 +81,7 @@ def update_queue(change):
             raise RuntimeError(f"caos {args[0]} failed with {done.returncode}")
         return done.returncode, done.stdout.strip()
 
-    while True:
+    while time.monotonic() < deadline:
         queue_reads += 1
         at = CAS / f"queue-{queue_reads}"
         head, text = "absent", ""
@@ -100,6 +101,7 @@ def update_queue(change):
         if ask("ref-set", ref, f"--new={new}", f"--expected={head}", codes=(0, 1))[0] == 0:
             return
         time.sleep(random.uniform(0.1, 0.5))
+    raise RuntimeError("other calls were faster every time")
 
 
 class Sign:
@@ -110,13 +112,18 @@ class Sign:
 
     def __init__(self):
         self.ended = threading.Event()
-        self.thread = None
-        if os.path.lexists(ARGS / "claim"):
+        self.builder = self.thread = None
+        if not os.path.lexists(ARGS / "claim"):
+            return
+        try:
             self.builder, self.name = text_arg("claim").split()
             self.start = int(time.time())
             self.state = "warm" if target_bytes() else "cold"
-            self.thread = threading.Thread(target=self.renew, daemon=True)
-            self.thread.start()
+        except QUEUE_ERRORS as why:
+            print(f"the queue is not told of this call: {why}", flush=True)
+            return
+        self.thread = threading.Thread(target=self.renew, daemon=True)
+        self.thread.start()
 
     def renew(self):
         while True:
@@ -133,7 +140,7 @@ class Sign:
     def write(self, change):
         try:
             update_queue(change)
-        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as why:
+        except QUEUE_ERRORS as why:
             print(f"the queue could not be updated: {why}", flush=True)
 
     def others(self, lines):
@@ -349,7 +356,7 @@ def target_bytes():
     return total
 
 
-def call(number, result, keep_in_tmp):
+def call(number, result, keep_in_tmp, builder):
     laps, last = [], time.monotonic()
     # Since worker.sh sent the call: behind other calls, or for a place and this container.
     # The two can run on machines whose clocks differ a little.
@@ -401,8 +408,8 @@ def call(number, result, keep_in_tmp):
     lap("save")
 
     cache = f"call {number} of this builder, {'warm' if had_target else 'empty'} target/"
-    if os.path.lexists(ARGS / "claim"):
-        cache += f", builder {text_arg('claim').split()[0]} of 2"
+    if builder:
+        cache += f", builder {builder} of 2"
     (result / "stdout").write_bytes(
         b"exit: %d\nstdout:\n%b\nstderr:\n%b\ntiming: %b (%b)\n"
         % (code, out, err, ", ".join(laps).encode(), cache.encode())
@@ -429,7 +436,7 @@ def main():
         sign = Sign()
         try:
             try:
-                call(number, result, keep_in_tmp)
+                call(number, result, keep_in_tmp, sign.builder)
             except Refused as why:
                 (result / "stdout").write_text(f"caos-tools/linux-rust: {why}\n")
                 (result / "failed").write_text("refused\n")

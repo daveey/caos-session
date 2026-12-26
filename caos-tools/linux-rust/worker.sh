@@ -111,8 +111,12 @@ choose() {
   builder=
   if [ "${count[1]}" = 0 ]; then
     builder=1
-    # Both are free: the one that is more likely to be there still.
-    if [ "${count[2]}" = 0 ] && [ "${ended[2]}" -gt "${ended[1]}" ]; then builder=2; fi
+    # Both are free: the one that is more likely to be there still. After an idle hour the
+    # server ends both.
+    if [ "${count[2]}" = 0 ] && [ "${ended[2]}" -gt "${ended[1]}" ] &&
+      [ $((now - ended[2])) -lt 3600 ]; then
+      builder=2
+    fi
   elif [ "${count[2]}" = 0 ] && { [ $((now - ended[2])) -lt "$WARM" ] || [ -n "$late" ]; }; then
     builder=2
   elif [ -n "$late" ]; then

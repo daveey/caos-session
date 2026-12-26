@@ -213,6 +213,7 @@ builder_of wait 0 'claim 1 a 3s' 'ended 1 9s' # not started yet
 # Both are free: the one that worked last.
 builder_of 2 0 'ended 1 2000s' 'ended 2 100s'
 builder_of 1 0 'ended 1 90s' 'ended 2 100s'
+builder_of 1 0 'ended 1 9000s' 'ended 2 8900s'
 # The second builder: at once while it is surely there, else after a minute.
 builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 100s'
 builder_of 2 60 'runs 1 a 70s 10s warm'
