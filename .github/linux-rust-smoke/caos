@@ -5,8 +5,15 @@ set -euo pipefail
 case "$1" in
   kind) case "$2" in */root) echo commit ;; *) echo tree ;; esac ;;
   hash) cat "$2" ;;
-  get) ;;
-  resolve) cp -RP "/src/$2" "$4"; chmod -R a-w "$4" ;;
+  get)
+    # Only a call of worker.sh fetches its tree piece by piece.
+    if [ -n "${SMOKE_LAZY:-}" ] && [[ "$2" = /cas/tree* ]]; then
+      if [ -d "$2" ]; then chmod 555 "$2"; else chmod 444 "$2"; fi
+    fi ;;
+  resolve)
+    cp -RP "/src/$2" "$4"
+    chmod -R a-w "$4"
+    if [ -n "${SMOKE_LAZY:-}" ]; then find "$4" -depth ! -type l -exec chmod 000 {} +; fi ;;
   put)
     # As in caos, a path below /cas is written once.
     if [ -e "$3" ]; then echo "$3 already exists" >&2; exit 1; fi
