@@ -18,7 +18,7 @@ SECOND_AFTER=60
 COLD_AFTER=300
 # A builder that ended a call this long ago still has its place: CAOS_RESIDENT_IDLE_SECS in
 # env/flake.nix. After that a job that finds no place may take it.
-WARM=180
+WARM=900
 
 refuse() {
   local res=/tmp/linux-rust-refused

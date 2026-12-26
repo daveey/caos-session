@@ -197,7 +197,7 @@
               "NPM_CONFIG_CACHE=/tmp/npm-cache"
               "CARGO_HOME=/tmp/cargo"
               "RUSTUP_HOME=/tmp/rustup"
-              # A machine has 16 cores for 8 jobs.
+              # A machine has 16 cores for 10 jobs.
               "CARGO_BUILD_JOBS=8"
               "CC=gcc"
               # The builder stays after a call (builder.py). A job that finds no place
