@@ -255,6 +255,10 @@ def target_bytes():
 
 def call(number, result, keep_in_tmp):
     laps, last = [], time.monotonic()
+    # Since worker.sh sent the call: behind other calls, or for a place and this container.
+    # The two can run on machines whose clocks differ a little.
+    if os.path.lexists(ARGS / "sent"):
+        laps.append(f"wait {max(0, time.time() - int(text_arg('sent'))):.0f}s")
 
     def lap(name):
         nonlocal last

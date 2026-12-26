@@ -69,6 +69,8 @@ job 9 one 'sleep 90'
 job 10 one 'mkdir /tmp/web && cd /tmp/web && npm install --silent --no-save playwright@1.65.2 && npx playwright install chromium > /dev/null
   node -e "require(\"playwright\").chromium.launch().then(async b => { const p = await b.newPage(); console.log(\"browser says\", await p.evaluate(() => 6 * 7)); await b.close(); })"
   env -i PATH="$PATH" HOME=/tmp "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom "data:text/html,<p>own browser says 42" 2> /dev/null'
+echo $((EPOCHSECONDS - 1000)) > jobs/1/sent
+echo $((EPOCHSECONDS + 1000)) > jobs/2/sent # a clock that is ahead
 cp -R jobs/1 cas/args
 printf 0123456789abcdef > cas/args/builder
 echo 'worker:x:1000:1000::/tmp:/bin/bash' > passwd
@@ -114,7 +116,28 @@ name_of tool/same tool/Cargo.lock=same
 name_of no-lockfile
 name_of no-lockfile a/b/c/Cargo.lock=deep .cache/Cargo.lock=hidden
 
+# The queue for each of these commands: <build or check> <command>.
+lane_of() {
+  local dir="lanes/$((++lanes))"
+  mkdir -p "$dir/args"
+  cp cas/args/builder cas/args/root "$dir/args/"
+  printf %s "$2" > "$dir/args/cmd"
+  chmod -R a+rwX "$dir"
+  CAS="$dir" in_image "$image" bash worker.sh
+  if ! grep -qx -- "--affinity=smoke/$1/0123456789ab" "$dir/request"; then
+    echo "expected the queue $1 for '$2', got:"; cat "$dir/request"; return 1
+  fi
+}
+lanes=0
+lane_of build 'cargo test --locked'
+lane_of check 'cargo +stable clippy --locked && cargo fmt --check'
+lane_of build 'cargo clippy && cargo test'
+lane_of check 'cargo build --release && npx playwright install chromium && node --test tests/web.test.js'
+lane_of check 'CHROMIUM_PATH=/bin/browser npm test' # in capitals only
+lane_of build 'cargo build && node --test tests/plain.test.js'
+
 in_image "$1" bash worker.sh
+grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
@@ -128,6 +151,9 @@ says 1 '^exit: 0$'
 says 1 '^4096$'
 says 1 '^answer 42$'
 says 1 'empty target/'
+says 1 '^timing: wait 1[0-9]{3}s, fetch '
+says 2 '^timing: wait 0s, fetch '
+lacks 3 'timing: wait'
 [ "$(cat cas/new-tree-1/new-file)" = new ]
 [ ! -e cas/new-tree-1/new.log ]
 [ ! -e cas/new-tree-1/target ]
