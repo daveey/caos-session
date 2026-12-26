@@ -23,15 +23,15 @@ if [ ! -e /cas/args/cmd ]; then refuse "missing the required 'cmd' argument"; fi
 caos get /cas/args/cmd
 cmd="$(cat /cas/args/cmd)"
 
-# The repository's name here is that of its first own crate in Cargo.lock: a package
-# without a `source` line. It stays the same while versions and dependencies change.
 caos resolve "$(caos hash /cas/args/root)" "" /cas/tree
 if [ "$(caos kind /cas/tree)" != tree ]; then refuse "root must be a source-tree layer (sources/<repo>/<layer>)"; fi
 caos get /cas/tree
-repo=no-lockfile
-if [ -f /cas/tree/Cargo.lock ]; then
-  caos get /cas/tree/Cargo.lock
-  name=
+
+# A call isn't told which repository its tree is from, so the name is that of the first
+# own crate in Cargo.lock: a package without a `source` line. It stays the same while
+# versions and dependencies change. Prints nothing if there is none.
+crate_in() {
+  local line name=
   while IFS= read -r line; do
     case "$line" in
       '[[package]]')
@@ -41,9 +41,41 @@ if [ -f /cas/tree/Cargo.lock ]; then
         name="${name%\"}" ;;
       'source = '*) name= ;;
     esac
-  done < /cas/tree/Cargo.lock
-  if [ -n "$name" ]; then repo="$name"; fi
-fi
+  done < "$1"
+  printf %s "$name"
+}
+
+# The Cargo.lock nearest the top counts, and of several in equally deep folders the
+# first by path, in byte order; hidden folders don't. The search ends two folders down:
+# every folder must be fetched before its files show. A name found in a folder has the folder's path in
+# front, so that common crate names in two repositories stay apart.
+repo=no-lockfile
+export LC_ALL=C
+shopt -s nullglob
+folders=(/cas/tree)
+for depth in 0 1 2; do
+  for folder in "${folders[@]}"; do
+    if [ ! -f "$folder/Cargo.lock" ] || [ -L "$folder/Cargo.lock" ]; then continue; fi
+    caos get "$folder/Cargo.lock"
+    name="$(crate_in "$folder/Cargo.lock")"
+    if [ -n "$name" ]; then
+      repo="${folder#/cas/tree}/$name"
+      repo="${repo#/}"
+      break 2
+    fi
+  done
+  if [ "$depth" = 2 ]; then break; fi
+  below=()
+  for folder in "${folders[@]}"; do
+    for path in "$folder"/*/; do
+      path="${path%/}"
+      if [ ! -L "$path" ]; then below+=("$path"); fi
+    done
+  done
+  if [ "${#below[@]}" = 0 ]; then break; fi
+  folders=("${below[@]}")
+  printf '%s\0' "${folders[@]}" | xargs -0 -n 1 -P 16 caos get
+done
 
 # clippy and check share no build output with build and test, so a builder of their own
 # costs no extra compiling, and a clippy need not wait for a long test.

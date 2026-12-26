@@ -76,8 +76,39 @@ in_image() {
   docker run --rm ${DOCKER_ARGS:-} --user 1000:1000 --ulimit nofile=1024:4096 --tmpfs /tmp:mode=1777,exec -e PATH=/smoke:/bin \
     -e LINUX_RUST_TIMEOUT=20 -v "$here:/smoke:ro" -v "$tool:/tool:ro" \
     -v "$work/passwd:/etc/passwd:ro" -v "$work/src:/src:ro" -v "$work/jobs:/jobs:ro" \
-    -v "$work/cas:/cas" --entrypoint "/bin/$2" "$1" "/tool/$3"
+    -v "$work/${CAS:-cas}:/cas" -e SMOKE_LAZY="${LAZY:-}" --entrypoint "/bin/$2" "$1" "/tool/$3"
 }
+
+# The builder's name for each of these trees: <expected> <lock file=first own crate>...
+name_of() {
+  local expected="$1" lock dir="names/$((++names))"
+  shift
+  mkdir -p "src/$dir/docs" "$dir/args"
+  for lock in "$@"; do
+    mkdir -p "$(dirname "src/$dir/$lock")"
+    sed "s/smoke/${lock#*=}/" src/one/Cargo.lock > "src/$dir/${lock%=*}"
+  done
+  printf %s "$dir" > "$dir/args/root"
+  printf 'cargo test' > "$dir/args/cmd"
+  cp cas/args/builder "$dir/args/"
+  chmod -R a+rwX "$dir" "src/$dir"
+  CAS="$dir" LAZY=1 in_image "$image" bash worker.sh
+  if ! grep -qx -- "--affinity=$expected/build/0123456789ab" "$dir/request"; then
+    echo "expected the name $expected, got:"; cat "$dir/request"; return 1
+  fi
+}
+image="$1"
+names=0
+name_of top Cargo.lock=top a/Cargo.lock=other
+# None at the top: the nearest, then the first by path, whatever order they were made in.
+name_of rust/caos rust/Cargo.lock=caos ios/ffi/Cargo.lock=ffi
+name_of evals/a/first evals/b/Cargo.lock=second evals/a/Cargo.lock=first
+# The same lock file in different folders.
+name_of app/same app/Cargo.lock=same
+name_of tool/same tool/Cargo.lock=same
+# None, or too deep, or hidden.
+name_of no-lockfile
+name_of no-lockfile a/b/c/Cargo.lock=deep .cache/Cargo.lock=hidden
 
 in_image "$1" bash worker.sh
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
