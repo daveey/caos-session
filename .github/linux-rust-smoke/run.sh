@@ -229,11 +229,20 @@ builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 800s'
 builder_of 2 60 'runs 1 a 70s 10s warm'
 builder_of 1 0 'runs 2 a 10s 10s warm'
 # While the first builds from an empty target/, after five minutes.
-builder_of wait 285 'runs 1 a 310s 10s cold'
-builder_of wait 60 'claim 1 a 70s'
-builder_of wait 60 'claim 1 a 60s' 'ended 1 1100s'
+builder_of wait 285 'runs 1 a 360s 10s cold'
+builder_of wait 30 'claim 1 a 100s'
+builder_of wait 10 'claim 1 a 10s' 'ended 1 1100s'
 builder_of 2 60 'claim 1 a 60s' 'ended 1 800s' # its target/ is there still
-builder_of 2 300 'runs 1 a 310s 10s cold'
+builder_of 2 300 'runs 1 a 360s 10s cold'
+# If that build had only just begun when the call came, after 20 seconds.
+builder_of wait 10 'runs 1 a 12s 12s cold'
+builder_of wait 10 'claim 1 a 11s'
+builder_of 2 20 'claim 1 a 21s'
+builder_of 2 20 'runs 1 a 70s 10s cold'
+builder_of wait 20 'runs 1 a 90s 30s cold'
+builder_of 2 30 'runs 1 a 10s 10s cold' # a second short call before this one
+# Unless the second one is busy too.
+builder_of wait 60 'runs 1 a 70s 10s cold' 'runs 2 b 65s 5s cold'
 # Both are busy: never a third.
 builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
 builder_of 1 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm'

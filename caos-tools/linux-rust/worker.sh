@@ -9,13 +9,18 @@
 # A repository has two queues, and each at most two builders. The second one costs a
 # place on the machines and starts with an empty target/, so a call waits up to
 # SECOND_AFTER seconds for the first, or COLD_AFTER while the first itself builds from an
-# empty target/, because two full builds side by side would slow each other down. That
+# empty target/: what it has built so far saves this call more than the wait costs. Only if
+# that build began less than YOUNG seconds before this call, and the second builder has no
+# call, it waits YOUNG_AFTER, enough for a short command to end: the second builder would
+# be done about as early. The
 # wait is a continuation (`caos ref-then`): this script ends, and runs again when the
 # queue has changed or the time is over.
 set -euo pipefail
 sent=$EPOCHSECONDS
 SECOND_AFTER=60
 COLD_AFTER=300
+YOUNG=60
+YOUNG_AFTER=20
 # A builder that ended a call this long ago still has its place: CAOS_RESIDENT_IDLE_SECS in
 # env/flake.nix. After that a job that finds no place may take it.
 WARM=900
@@ -106,6 +111,7 @@ choose() {
   patience=$SECOND_AFTER
   if [ "${runs[1]}" = cold ] || { [ -z "${runs[1]}" ] && [ $((first[1] - ended[1])) -ge "$WARM" ]; }; then
     patience=$COLD_AFTER
+    if [ "${count[2]}" = 0 ] && [ $((sent - first[1])) -lt "$YOUNG" ]; then patience=$YOUNG_AFTER; fi
   fi
   if [ $((now - sent)) -ge "$patience" ]; then late=yes; fi
   builder=
