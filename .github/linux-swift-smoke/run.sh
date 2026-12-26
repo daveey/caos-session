@@ -181,7 +181,8 @@ for bad in 0 1501 2m; do
   mkdir -p "bad/$bad/args"
   cp cas/args/builder cas/args/root cas/args/cmd "bad/$bad/args/"
   printf %s "$bad" > "bad/$bad/args/timeout"
-  chmod -R a+rwX bad
+  # Not all of bad/: an earlier result there belongs to the container's user.
+  chmod -R a+rwX "bad/$bad"
   CAS="bad/$bad" in_image bash worker.sh
   grep -q 'timeout must be' "bad/$bad/out/stdout"
 done
