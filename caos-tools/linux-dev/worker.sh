@@ -52,7 +52,9 @@ if [ -e "$CAOS_CAS_DIR/args/timeout" ]; then
 fi
 
 # Many calls share a machine, and the engine sets no limit. Test runners start one
-# worker per processor that they see, so the command sees only this many.
+# worker per processor, so the command gets only this many. That stops accidental
+# load, not a command that wants more. Node's os.cpus() and Python's os.cpu_count()
+# still count all of the machine's.
 MAX_CPUS=4
 
 ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
@@ -141,8 +143,11 @@ def limit_cpus():
     before = busy_times()
     time.sleep(0.2)
     after = busy_times()
-    # Random among equals, so that calls that start together don't take the same ones.
-    order = sorted(allowed, key=lambda cpu: (after.get(cpu, 0) - before.get(cpu, 0), random.random()))
+    # In steps of a quarter of the time (5 ticks of 10 ms), and random among equals:
+    # calls that start together would otherwise follow the same small differences.
+    order = sorted(
+        allowed, key=lambda cpu: ((after.get(cpu, 0) - before.get(cpu, 0)) // 5, random.random())
+    )
     os.sched_setaffinity(0, order[:max_cpus])
 
 try:

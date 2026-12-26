@@ -49,7 +49,7 @@ grep -q 'timed out after 2s' "$work/short/out/stdout"
 call long "$work/sleep" 1501
 grep -q '^timeout must be a whole number' "$work/long/out/stdout"
 
-# The command and what it starts see at most 4 processors. This machine may not have
+# The command and what it starts get at most 4 processors. This machine may not have
 # more, so the limit itself is tried with 1.
 echo 'nproc; node -p "os.availableParallelism()"; python3 -c "import os; print(len(os.sched_getaffinity(0)))"' > "$work/cpus"
 call all "$work/cpus"
