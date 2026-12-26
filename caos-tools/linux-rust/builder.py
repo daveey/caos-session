@@ -11,6 +11,7 @@ import ctypes
 import filecmp
 import os
 import random
+import re
 import resource
 import shutil
 import signal
@@ -48,6 +49,12 @@ RUSTUP_HOME = Path(os.environ.get("RUSTUP_HOME", "/tmp/rustup"))
 # What stays there between calls, apart from what lay there before the first one.
 KEEP_IN_TMP = {"linux-rust", "cargo", "rustup", "uv-cache", "npm-cache"}
 KEEP_IN_CARGO_HOME = {"registry", "git", ".global-cache", ".package-cache", ".package-cache-mutate"}
+# What cargo and its tests print when they failed, also in colour.
+CARGO_FAILED = re.compile(
+    rb"^(?:\x1b\[[0-9;]*m)*(?:error(?:\x1b\[[0-9;]*m)*:(?:\x1b\[[0-9;]*m)* (?:test failed, to rerun"
+    rb"|\d+ targets? failed|could not compile)|test result: (?:\x1b\[[0-9;]*m)*FAILED)",
+    re.MULTILINE,
+)
 LEAVE = 10
 queue_reads = 0  # /cas paths are written once
 PR_SET_CHILD_SUBREAPER = 36
@@ -500,6 +507,14 @@ def call(number, result, keep_in_tmp, builder):
     cache = f"call {number} of this builder, {'warm' if had_target else 'empty'} target/"
     if builder:
         cache += f", builder {builder} of 2"
+    if code == 0 and CARGO_FAILED.search(out + b"\n" + err):
+        # `cargo test | tail` and `cargo test; echo done` lose cargo's exit code.
+        failed = "the output reports a cargo failure, though the command's exit code is 0"
+        notes += (
+            f"[caos-tools/linux-rust: {failed}. A pipe or a later command hides cargo's code:"
+            f" begin with `set -eo pipefail`.]\n"
+        )
+        cache += ", CARGO FAILED"
     (result / "stdout").write_bytes(
         b"%bexit: %d\nstdout:\n%b\nstderr:\n%b\n%btiming: %b (%b)\n"
         # A path need not be UTF-8.

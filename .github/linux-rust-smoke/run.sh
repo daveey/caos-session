@@ -84,6 +84,7 @@ job 13 plain "$web && echo new > new-file"
 job 14 plain "$web"
 job 15 plain 'mkdir -p out/many && cd out/many && seq 20001 | xargs touch && echo changed >> ../../src/lib.rs'
 job 16 plain "ls && $web"
+job 17 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo test 2>&1 | tail -n 3'
 # Calls 2 and 12 have claims; what the queue holds during and after them.
 queue=refs/caos/linux-rust/q
 for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" > "jobs/$n/claim"; done
@@ -250,7 +251,7 @@ grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in $(seq 16); do
+for n in $(seq 17); do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -336,3 +337,8 @@ says 15 'timing: .*, NOT SAVED: 2000'
 [ ! -e cas/done/15/root ]
 [ ! -e cas/new-tree-15 ]
 lacks 16 '^(out|built)$'
+# A pipe hides cargo's exit code: the result says so.
+says 17 '^exit: 0$'
+says 17 'begin with `set -eo pipefail`'
+says 17 '^timing: .*, CARGO FAILED\)$'
+lacks 16 'CARGO FAILED'
