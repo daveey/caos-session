@@ -330,7 +330,7 @@ says 14 'warm target/'
 lacks 14 'Compiling'
 [ ! -e cas/new-tree-14/target ]
 # Too much to save: the call says so, and the session keeps its files.
-says 15 '^FAILED: NOTHING WAS SAVED.* 20002 new or resized files, 0\.0 MB, most of it in out/many\.'
+says 15 '^FAILED: NOTHING WAS SAVED.* 20002 new or resized files, 0\.0 MB, most of it in out/many, src\.'
 says 15 'timing: .*, NOT SAVED: 2000'
 [ -e cas/done/15/failed ]
 [ ! -e cas/done/15/root ]
