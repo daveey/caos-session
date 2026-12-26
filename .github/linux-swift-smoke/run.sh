@@ -90,6 +90,16 @@ grep -q '^printed$' "$work/left/out/stdout"
 cmp "$work/src/Package.resolved" "$work/left/newtree/Package.resolved"
 grep -q 'restored Package.resolved' "$work/left/out/stdout"
 
+# `swift build`, `test` and `run` get --jobs, unless the command names a number.
+call jobs 'for a in "build --version" "test -j 3" "run --jobs=3" "package --version"; do timeout 60 bash -x "$(command -v swift)" $a 2>&1 | grep "^+ exec"; done' 60
+grep -v '^+ exec' "$work/jobs/out/stdout" | head -3
+diff - <(grep '^+ exec' "$work/jobs/out/stdout") <<'END'
++ exec /usr/bin/swift build --jobs 8 --version
++ exec /usr/bin/swift test -j 3
++ exec /usr/bin/swift run --jobs=3
++ exec /usr/bin/swift package --version
+END
+
 # What isn't a loss stays: another pin or hash, a link, a folder in the file's place.
 mkdir "$work/src/linked"
 ln -s ../Package.resolved "$work/src/linked/Package.resolved"
