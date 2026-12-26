@@ -4,8 +4,9 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 image="$1"
-worker="$here/../../caos-tools/linux-dev/worker.sh"
 work="$(mktemp -d)"
+worker="$work/worker.sh"
+cp "$here/../../caos-tools/linux-dev/worker.sh" "$worker"
 mkdir "$work/src"
 echo original > "$work/src/file"
 echo 'worker:x:1000:1000::/tmp:/bin/bash' > "$work/passwd"
@@ -47,3 +48,12 @@ grep -q '^exit: 124$' "$work/short/out/stdout"
 grep -q 'timed out after 2s' "$work/short/out/stdout"
 call long "$work/sleep" 1501
 grep -q '^timeout must be a whole number' "$work/long/out/stdout"
+
+# The command and what it starts get at most 8 processors. This machine may not have
+# more, so the limit itself is tried with 1.
+echo 'nproc; node -p "os.availableParallelism()"; python3 -c "import os; print(len(os.sched_getaffinity(0)))"' > "$work/cpus"
+call all "$work/cpus"
+[ "$(sed -n 3p "$work/all/out/stdout")" -le 8 ]
+sed -i 's/^MAX_CPUS=8$/MAX_CPUS=1/' "$worker"
+call one "$work/cpus"
+[ "$(sed -n '3,5p' "$work/one/out/stdout")" = "$(printf '1\n1\n1')" ]
