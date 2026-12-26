@@ -100,7 +100,7 @@
             # rustup, not a fixed toolchain: every repository names its own.
             pkgs.rustup
             pkgs.cargo-nextest
-            moldCc
+            ccWithMold
             pkgs.cmake
             pkgs.ninja
             pkgs.perl
