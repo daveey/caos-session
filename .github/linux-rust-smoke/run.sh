@@ -48,6 +48,9 @@ mkdir -p src/nested/crates/new/src
 printf '[package]\nname = "new"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > src/nested/crates/new/Cargo.toml
 touch src/nested/crates/new/src/lib.rs
 
+cp -R src/one src/plain
+rm src/plain/.gitignore
+
 job() { # <n> <tree> <cmd> [cwd]
   mkdir "jobs/$1"
   printf %s "$2" > "jobs/$1/root"
@@ -75,6 +78,12 @@ job 10 one 'mkdir /tmp/web && cd /tmp/web && npm install --silent --no-save play
 job 11 one 'ls -A /tmp; cat /proc/[0-9]*/comm'
 job 12 one 'sleep 90'
 printf 2 > jobs/12/timeout
+# Build folders of other names, in a tree without .gitignore.
+web='CARGO_TARGET_DIR=$PWD/target/web cargo test -- --nocapture && CARGO_TARGET_DIR=$PWD/built cargo build -q'
+job 13 plain "$web && echo new > new-file"
+job 14 plain "$web"
+job 15 plain 'mkdir -p out/many && cd out/many && seq 20001 | xargs touch && echo changed >> ../../src/lib.rs'
+job 16 plain "ls && $web"
 # Calls 2 and 12 have claims; what the queue holds during and after them.
 queue=refs/caos/linux-rust/q
 for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" > "jobs/$n/claim"; done
@@ -241,7 +250,7 @@ grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for n in $(seq 16); do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -309,3 +318,21 @@ left="$(grep -E '^(claim|ended)' "cas/objects/$(cat cas/refs/q)")"
 grep -qx 'claim 2 other 6' <<< "$left"
 grep -qEx 'ended 1 [0-9]{10}' <<< "$left"
 [ "$(wc -l <<< "$left")" = 2 ]
+# Cargo's build folders are never saved, and stay for the next call. Other new files are saved.
+says 13 '^answer 42$'
+[ "$(cat cas/new-tree-13/new-file)" = new ]
+[ ! -e cas/new-tree-13/target ]
+[ ! -e cas/new-tree-13/built ]
+says 13 'save [0-9.]+s for 1 new or resized files, 0\.0 MB \('
+says 13 "not saved, because in cargo's own folders: built\."
+says 14 '^answer 42$'
+says 14 'warm target/'
+lacks 14 'Compiling'
+[ ! -e cas/new-tree-14/target ]
+# Too much to save: the call says so, and the session keeps its files.
+says 15 '^FAILED: NOTHING WAS SAVED.* 20002 new or resized files, 0\.0 MB, most of it in out/many, src\.'
+says 15 'timing: .*, NOT SAVED: 2000'
+[ -e cas/done/15/failed ]
+[ ! -e cas/done/15/root ]
+[ ! -e cas/new-tree-15 ]
+lacks 16 '^(out|built)$'

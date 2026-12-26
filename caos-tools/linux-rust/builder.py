@@ -33,6 +33,10 @@ QUEUE_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 MAX_OUTPUT = 100_000
 # A machine has 200 GB for up to 8 jobs, images and builds.
 MAX_TARGET_BYTES = 15 * 2**30
+# What a call may add to the session. Each file is sent on its own, and the server reads
+# all of them again for a root that isn't a source tree.
+MAX_NEW_BYTES = 512 * 2**20
+MAX_NEW_FILES = 20_000
 # /cas keeps every tree that a call fetched, and only a new container clears it.
 MAX_CALLS = 100
 # The runner stops this container at CAOS_RESIDENT_MAX_SECS, also in the middle of a call.
@@ -177,8 +181,31 @@ def remove(path):
 
 
 def is_target(path):
-    """Whether a directory is cargo's own: cargo marks each target/ with this file."""
-    return path.name == "target" and is_dir(path) and (path / "CACHEDIR.TAG").is_file()
+    """Whether a directory is cargo's own, whatever its name, by the files cargo puts there.
+
+    With CARGO_TARGET_DIR=target/web they are in target/web. A target/ that holds nothing
+    but such directories counts too.
+    """
+    if not is_dir(path):
+        return False
+    # Cargo marks only a directory that it made itself, but keeps this file in every one.
+    if (path / ".rustc_info.json").is_file():
+        return True
+    tag = path / "CACHEDIR.TAG"
+    if tag.is_file():
+        with tag.open("rb") as file:
+            return b"cargo" in file.read(4096)
+    inside = list(path.iterdir()) if path.name == "target" else []
+    return bool(inside) and all(map(is_target, inside))
+
+
+def stays(path):
+    """Whether a directory that the next tree doesn't have is kept: target/ and target/web.
+
+    Under any other name it could be in the way of that call, as crates/out would be of
+    a workspace with the members `crates/*`.
+    """
+    return "target" in (path.name, path.parent.name) and is_target(path)
 
 
 def same(a, b):
@@ -201,7 +228,7 @@ def sync(tree, work):
     work.mkdir(parents=True, exist_ok=True)
     wanted = {entry.name for entry in tree.iterdir()}
     for entry in list(work.iterdir()):
-        if entry.name not in wanted and not is_target(entry):
+        if entry.name not in wanted and not stays(entry):
             remove(entry)
     for source in tree.iterdir():
         dest = work / source.name
@@ -220,15 +247,32 @@ def sync(tree, work):
 
 
 def snapshot(work, tree, result):
-    """Copy work without target/ and without ignored files that tree doesn't have."""
+    """Copy work without what is new in cargo's folders and without new ignored files.
+
+    Returns the paths left out of cargo's folders that the caller may miss: those not in
+    a target/, and those beside files of tree. What looks like cargo's own comes last.
+    """
+    ours = set()  # cargo's folders that tree has files in
+    unexpected = []
 
     def left_out(folder, names):
         def storable(path):
             mode = path.lstat().st_mode
             return stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
 
-        paths = [Path(folder, name) for name in names]
-        return [p.name for p in paths if p.name == ".git" or is_target(p) or not storable(p)]
+        out = []
+        for path in (Path(folder, name) for name in names):
+            if path.name == ".git" or not storable(path):
+                out.append(path.name)
+            elif Path(folder) in ours or is_target(path):
+                inside = path.relative_to(work)
+                if os.path.lexists(tree / inside):
+                    ours.add(path)
+                else:
+                    out.append(path.name)
+                    if "target" not in inside.parts or Path(folder) in ours:
+                        unexpected.append(str(inside))
+        return out
 
     shutil.copytree(work, result, symlinks=True, ignore=left_out)
     with tempfile.TemporaryDirectory(dir=BASE) as git_dir:
@@ -242,6 +286,28 @@ def snapshot(work, tree, result):
         name = os.fsdecode(raw).rstrip("/")
         if name and not os.path.lexists(tree / name):
             remove(result / name)
+    own = {"debug", "release", "doc", "CACHEDIR.TAG"}
+    return sorted(unexpected, key=lambda p: Path(p).name in own or Path(p).name.startswith("."))
+
+
+def new_files(tree, saved):
+    """The number and bytes of new files, and of others whose size is another, and which
+    folders use up most of the limits."""
+    count = size = 0
+    folders = {}
+    for folder, subfolders, names in os.walk(saved):
+        here = Path(folder).relative_to(saved)
+        links = [name for name in subfolders if os.path.islink(os.path.join(folder, name))]
+        for name in names + links:
+            length = os.lstat(os.path.join(folder, name)).st_size
+            before = tree / here / name
+            if os.path.lexists(before) and os.lstat(before).st_size == length:
+                continue
+            count += 1
+            size += length
+            top = "/".join(here.parts[:3]) or "the top folder"
+            folders[top] = folders.get(top, 0) + length / MAX_NEW_BYTES + 1 / MAX_NEW_FILES
+    return count, size, sorted(folders, key=folders.get, reverse=True)[:3]
 
 
 def end_leftovers():
@@ -388,8 +454,8 @@ def call(number, result, keep_in_tmp, builder):
 
     if target_bytes() > MAX_TARGET_BYTES:
         shutil.rmtree(WORK)
-    had_target = WORK.exists() and target_bytes() > 0
     sync(tree, WORK)
+    had_target = any(stays(Path(folder, name)) for folder, names, _ in os.walk(WORK) for name in names)
     lap("copy")
     prepare_rustup(WORK / cwd)
     lap("toolchain")
@@ -401,20 +467,49 @@ def call(number, result, keep_in_tmp, builder):
 
     saved = BASE / "saved"
     remove(saved)
-    snapshot(WORK, tree, saved)
+    unexpected = snapshot(WORK, tree, saved)
+    count, size, folders = new_files(tree, saved)
     lap("clean")
     new_tree = CAS / f"new-tree-{number}"
-    caos("put", saved, new_tree)
-    lap("save")
+    files = f"{count} new or resized files, {size / 2**20:.1f} MB"
+    failure = notes = ""
+    if unexpected:
+        more = f" and {len(unexpected) - 5} more" if len(unexpected) > 5 else ""
+        notes = (
+            f"[caos-tools/linux-rust: not saved, because in cargo's own folders:"
+            f" {', '.join(unexpected[:5])}{more}. Copy what you need out of them.]\n"
+        )
+    if count > MAX_NEW_FILES or size > MAX_NEW_BYTES:
+        failure = (
+            f"FAILED: NOTHING WAS SAVED to the session, also no changed file. The command left"
+            f" {files}, most of it in {', '.join(folders)}. The limit is {MAX_NEW_FILES} files"
+            f" and {MAX_NEW_BYTES / 2**20:.0f} MB. Remove or restore them at the end of the"
+            f" command, write them to /tmp, or name their folder in .gitignore.\n"
+        )
+        # At both ends: a long output is cut at its start.
+        notes += failure
+        (result / "failed").write_text("too many new files to save\n")
+        lap("save")
+        laps[-1] = f"NOT SAVED: {files}"
+    else:
+        caos("put", saved, new_tree)
+        lap("save")
+        if count:
+            laps[-1] += f" for {files}"
 
     cache = f"call {number} of this builder, {'warm' if had_target else 'empty'} target/"
     if builder:
         cache += f", builder {builder} of 2"
     (result / "stdout").write_bytes(
-        b"exit: %d\nstdout:\n%b\nstderr:\n%b\ntiming: %b (%b)\n"
-        % (code, out, err, ", ".join(laps).encode(), cache.encode())
+        b"%bexit: %d\nstdout:\n%b\nstderr:\n%b\n%btiming: %b (%b)\n"
+        # A path need not be UTF-8.
+        % (
+            failure.encode(errors="replace"), code, out, err, notes.encode(errors="replace"),
+            ", ".join(laps).encode(), cache.encode(),
+        )
     )
-    (result / "root").symlink_to(new_tree)
+    if not failure:
+        (result / "root").symlink_to(new_tree)
 
 
 def main():
