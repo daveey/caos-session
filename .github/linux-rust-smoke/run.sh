@@ -90,6 +90,18 @@ job 18 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo nextest ru
 # mold links what cargo builds, and pytest-xdist takes 8 workers.
 job 19 one 'cargo test -q && readelf -p .comment "$(find target/debug -name "smoke-*" -type f -executable | head -n 1)"
   echo "def test_a(): pass" > /tmp/test_a.py; cd /tmp && pytest -n auto -p no:cacheprovider test_a.py'
+# zip and unzip, and the single programs taken from larger packages.
+job 20 one 'mkdir /tmp/programs &&
+  cd /tmp/programs &&
+  printf '\000\001a text in a binary\000' > binary &&
+  zip -q binary.zip binary &&
+  unzip -q binary.zip -d unpacked &&
+  cmp binary unpacked/binary &&
+  ssh-keygen -q -t ed25519 -N "" -f key &&
+  grep -q "^ssh-ed25519 " key.pub &&
+  ldd "$(command -v git)" | grep -q "libc\.so" &&
+  strings binary | grep -qx "a text in a binary" &&
+  echo "single programs work"'
 # Calls 2 and 12 have claims; what the queue holds during and after them.
 queue=refs/caos/linux-rust/q
 for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" > "jobs/$n/claim"; done
@@ -294,7 +306,7 @@ grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in $(seq 19); do
+for n in $(seq 20); do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -392,3 +404,5 @@ says 18 '^timing: .*, cargo printed a failure\)$'
 says 19 '^exit: 0$'
 says 19 ' mold [0-9]'
 says 19 '8/8 workers'
+says 20 '^exit: 0$'
+says 20 '^single programs work$'
