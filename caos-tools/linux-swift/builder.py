@@ -37,6 +37,20 @@ MAX_OUTPUT = 100_000
 # this many. Swift still starts one compiler per processor of the machine, and only
 # `--jobs` limits them and their memory: a `swift` that comes first in PATH adds it.
 MAX_CPUS = 8
+# The options of `swift run` that take the next argument as their value, so that this one
+# isn't the program's name: from `swift run --help-hidden` of the image's Swift (6.4.4).
+RUN_VALUE_OPTIONS = """
+    --package-path --cache-path --config-path --security-path --scratch-path --build-path
+    --multiroot-data-file --destination --experimental-swift-sdks-path --swift-sdks-path
+    --toolset --pkg-config-path --package-manager-resources-directory --manifest-cache
+    --experimental-prebuilts-download-url --experimental-prebuilts-root-cert --netrc-file
+    --resolver-fingerprint-checking --resolver-signing-entity-checking --default-registry-url
+    -c --configuration -Xcc -Xswiftc -Xlinker -Xcxx -Xxcbuild -Xbuild-tools-swiftc -Xmanifest
+    --triple --sdk --toolchain --arch --experimental-swift-sdk --swift-sdk --sanitize
+    --explicit-target-dependency-import-check --build-system -debug-info-format
+    --experimental-test-entry-point-path --experimental-lto-mode
+    --experimental-trace-events-file --experimental-codesize-profile-output-dir --traits
+""".split()
 # For .build/ and SwiftPM's cache together. A machine has 200 GB for up to 10 jobs.
 MAX_KEPT_BYTES = 15 * 2**30
 # /cas keeps every tree that a call fetched, and only a new container clears it.
@@ -326,14 +340,27 @@ def limit_cpus(allowed):
 
 
 def write_swift():
-    """A `swift` that adds --jobs, written again for every call."""
+    """A `swift` that adds --jobs, written again for every call.
+
+    In `swift run`, what follows the program's name is the program's, also a --jobs.
+    """
     remove(BIN)
     BIN.mkdir()
     (BIN / "swift").write_text(f"""#!/bin/bash
 swift="{shutil.which("swift")}"
 case "${{1:-}}" in build|test|run) ;; *) exec "$swift" "$@" ;; esac
-for arg in "$@"; do
+value=
+for arg in "${{@:2}}"; do
+  if [ "$value" ]; then value=; continue; fi
   case "$arg" in -j*|--jobs|--jobs=*) exec "$swift" "$@" ;; esac
+  if [ "$1" = run ]; then
+    case "$arg" in
+      --) break ;;
+      {"|".join(RUN_VALUE_OPTIONS)}) value=yes ;;
+      -*) ;;
+      *) break ;;
+    esac
+  fi
 done
 exec "$swift" "$1" --jobs {MAX_CPUS} "${{@:2}}"
 """)
