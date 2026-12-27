@@ -1,4 +1,4 @@
-"""A resident builder of caos-tools/linux-rust: at most two for each queue of a repository,
+"""A resident builder of caos-tools/linux-rust: at most three for each queue of a repository,
 one call at a time.
 
 What stays between calls: crates and toolchains (CARGO_HOME, RUSTUP_HOME), and WORK, the
@@ -52,8 +52,11 @@ KEEP_IN_CARGO_HOME = {"registry", "git", ".global-cache", ".package-cache", ".pa
 # What cargo and its tests print when they failed, also in colour.
 CARGO_FAILED = re.compile(
     rb"^(?:\x1b\[[0-9;]*m)*(?:error(?:\x1b\[[0-9;]*m)*:(?:\x1b\[[0-9;]*m)* (?:(?:doc)?test failed, to rerun"
-    rb"|\d+ targets? failed|could not compile|failed to run custom build command)"
-    rb"|test result: (?:\x1b\[[0-9;]*m)*FAILED)",
+    rb"|\d+ targets? failed|could not compile|failed to run custom build command|test run failed)"
+    rb"|test result: (?:\x1b\[[0-9;]*m)*FAILED)"
+    # cargo-nextest indents these.
+    rb"|^(?:\x1b\[[0-9;]*m| )*(?:FAIL(?:\x1b\[[0-9;]*m)* \["
+    rb"|Summary(?:\x1b\[[0-9;]*m)* \[[^\n]*failed)",
     re.MULTILINE,
 )
 LEAVE = 10
@@ -100,7 +103,7 @@ def update_queue(change):
         if ask("ref-get", ref, at, codes=(0, 2))[0] == 0:
             head = ask("hash", at)[1]
             text = ask("cat-object", head)[1]
-        lines = [x for x in text.splitlines() if x.startswith(("claim ", "runs ", "ended "))]
+        lines = [x for x in text.splitlines() if x.startswith(("claim ", "runs ", "ended ", "waited "))]
         with tempfile.TemporaryDirectory(dir=BASE) as folder:
             tree, commit = Path(folder, "tree"), Path(folder, "commit")
             tree.touch()
@@ -163,7 +166,9 @@ class Sign:
         over = range(mine[0] + 1) if mine else ()
         return [
             line for i, (line, words) in enumerate(zip(lines, split))
-            if words[1] != self.builder or not (words[0] == "runs" or i in over and words[0] == "claim")
+            # A `waited` line has a time where the others name their builder.
+            if words[0] == "waited" or words[1] != self.builder
+            or not (words[0] == "runs" or i in over and words[0] == "claim")
         ]
 
     def running(self, lines):
@@ -507,7 +512,7 @@ def call(number, result, keep_in_tmp, builder):
 
     cache = f"call {number} of this builder, {'warm' if had_target else 'empty'} target/"
     if builder:
-        cache += f", builder {builder} of 2"
+        cache += f", builder {builder} of 3"
     if code == 0 and CARGO_FAILED.search(out + b"\n" + err):
         # `cargo test | tail` and `cargo test; echo done` lose cargo's exit code.
         # Only a hint: some tests fail on purpose, and `| grep` can hide the text.

@@ -6,7 +6,7 @@
 # same `affinity`, one at a time. This script only works out that name. It runs on
 # std/bash, which has no sed, awk or git.
 #
-# A repository has two queues, and each at most two builders. The second one costs a
+# A repository has two queues, and each at most three builders. The second one costs a
 # place on the machines and starts with an empty target/, so a call waits up to
 # SECOND_AFTER seconds for the first, or COLD_AFTER while the first itself builds from an
 # empty target/: what it has built so far saves this call more than the wait costs. Only if
@@ -15,6 +15,10 @@
 # be done about as early. The
 # wait is a continuation (`caos ref-then`): this script ends, and runs again when the
 # queue has changed or the time is over.
+#
+# A third builder is for bursts only: it opens when both others are busy and two calls of
+# the queue, this one included, waited SECOND_AFTER seconds or more in the last WARM
+# seconds. Once open and free, it takes calls as a warm second builder does.
 set -euo pipefail
 sent=$EPOCHSECONDS
 SECOND_AFTER=60
@@ -34,13 +38,14 @@ refuse() {
   exit 0
 }
 
-# Where the queue's calls are: a ref whose commit message has these lines, for builder 1
-# and 2, in the calls' order:
+# Where the queue's calls are: a ref whose commit message has these lines, for builders
+# 1 to 3, in the calls' order:
 #   claim <builder> <id> <time>                        sent there, not started
 #   runs <builder> <id> <start> <last sign> cold|warm  renewed every minute
 #   ended <builder> <time>                             its last call
-# worker.sh writes the first, builder.py the others. They only choose the builder: a wrong
-# or missing line costs time, and never runs two calls in one checkout.
+#   waited <time>                                      a call was sent after a long wait
+# worker.sh writes the first and the last, builder.py the others. They only choose the
+# builder: a wrong or missing line costs time, and never runs two calls in one checkout.
 CALL_STALE=1800 # a claim whose call was perhaps cancelled
 SIGN_STALE=180  # a builder that died in a call
 
@@ -55,7 +60,7 @@ read_queue() { # sets lines and head; fails if the server doesn't answer
   if [ "$code" != 0 ]; then return 1; fi
   head="$(ask hash "$at")" || return 1
   object="$(ask cat-object "$head")" || return 1
-  mapfile -t lines < <(grep -E '^(claim|runs|ended) ' <<< "$object")
+  mapfile -t lines < <(grep -E '^(claim|runs|ended|waited) ' <<< "$object")
 }
 
 write_queue() { # <line>...; fails if another call was faster
@@ -72,11 +77,11 @@ write_queue() { # <line>...; fails if another call was faster
   ask ref-set "$queue" "--new=$new" "--expected=$head"
 }
 
-# Sets builder to 1 or 2, or to nothing if the call should wait until `patience` seconds
+# Sets builder to 1, 2 or 3, or to nothing if the call should wait until `patience` seconds
 # after it was sent. Sets kept to the lines that still count.
 choose() {
-  local line kind which id time sign state now=$EPOCHSECONDS late='' stuck=''
-  local count=(0 0 0) first=(0 0 0) ended=(0 0 0) runs=("" "" "")
+  local line kind which id time sign state now=$EPOCHSECONDS late='' waits=0 other
+  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) runs=("" "" "" "") stuck=("" "" "" "")
   kept=()
   for line in "${lines[@]}"; do
     read -r kind which id time sign state <<< "$line"
@@ -88,6 +93,9 @@ choose() {
       count[which]=1
       first[which]=$time
       kept+=("$line")
+    elif [ "$kind" = waited ] && [ $((now - which)) -lt "$WARM" ]; then
+      waits=$((waits + 1))
+      kept+=("$line")
     fi
   done
   for line in "${lines[@]}"; do
@@ -97,10 +105,10 @@ choose() {
       # A builder starts its next call within seconds, so this one was cancelled.
       if [ "${ended[which]}" -ge "$time" ] && [ $((now - ended[which])) -ge 30 ]; then continue; fi
       # It finds no place, or was cancelled before. At the first builder others may queue
-      # behind it, as they always did. The second one is no way out then.
+      # behind it, as they always did. The others are no way out then.
       if [ "${ended[which]}" -lt "$time" ] && [ $((now - time)) -ge 120 ]; then
         if [ "$which" = 1 ]; then continue; fi
-        stuck=yes
+        stuck[which]=yes
       fi
     fi
     if [ "${count[which]}" = 0 ]; then first[which]=$time; fi
@@ -114,6 +122,8 @@ choose() {
     if [ "${count[2]}" = 0 ] && [ $((sent - first[1])) -lt "$YOUNG" ]; then patience=$YOUNG_AFTER; fi
   fi
   if [ $((now - sent)) -ge "$patience" ]; then late=yes; fi
+  # This call counts too. Those that still wait elsewhere have left no line yet.
+  if [ $((now - sent)) -ge "$SECOND_AFTER" ]; then waits=$((waits + 1)); fi
   builder=
   if [ "${count[1]}" = 0 ]; then
     builder=1
@@ -123,22 +133,35 @@ choose() {
       [ $((now - ended[2])) -lt 3600 ]; then
       builder=2
     fi
-  elif [ "${count[2]}" = 0 ] && { [ $((now - ended[2])) -lt "$WARM" ] || [ -n "$late" ]; }; then
-    builder=2
-  elif [ -n "$late" ]; then
-    # Both are busy: the shorter queue, or the one whose first call has run longer.
-    builder=1
-    if [ -z "$stuck" ] && { [ "${count[2]}" -lt "${count[1]}" ] ||
-      { [ "${count[2]}" = "${count[1]}" ] && [ "${first[2]}" -lt "${first[1]}" ]; }; }; then
-      builder=2
+    if [ "${count[3]}" = 0 ] && [ "${ended[3]}" -gt "${ended[builder]}" ] &&
+      [ $((now - ended[3])) -lt "$WARM" ]; then
+      builder=3
     fi
+  elif [ "${count[2]}" = 0 ] && [ $((now - ended[2])) -lt "$WARM" ]; then
+    builder=2
+  elif [ "${count[3]}" = 0 ] && [ $((now - ended[3])) -lt "$WARM" ]; then
+    builder=3
+  elif [ "${count[2]}" = 0 ] && [ -n "$late" ]; then
+    builder=2
+  elif [ "${count[2]}" != 0 ] && [ "${count[3]}" = 0 ] && [ "$waits" -ge 2 ]; then
+    builder=3
+  elif [ -n "$late" ]; then
+    # All are busy: the shortest queue, or the one whose first call has run longer.
+    builder=1
+    for other in 2 3; do
+      if [ "${count[other]}" != 0 ] && [ -z "${stuck[other]}" ] &&
+        { [ "${count[other]}" -lt "${count[builder]}" ] ||
+          { [ "${count[other]}" = "${count[builder]}" ] && [ "${first[other]}" -lt "${first[builder]}" ]; }; }; then
+        builder=$other
+      fi
+    done
   fi
 }
 
 # Sends the call to a builder, or waits. Without an answer about the queue the call goes
-# to the first builder, as if there were no second.
+# to the first builder, as if there were no other.
 send() { # <queue's name>
-  local version affinity request forward=() arg id left again line
+  local version affinity request forward=() arg id left again line add
   # The builder's hash is part of the name, so that a new version of this tool starts a
   # builder of its own instead of going to one that still runs the old builder.py.
   version="$(caos hash /cas/args/builder)"
@@ -170,10 +193,13 @@ send() { # <queue's name>
       builder=1
       break
     fi
-    if write_queue "${kept[@]}" "claim $builder $id $EPOCHSECONDS"; then break; fi
+    add=()
+    if [ $((EPOCHSECONDS - sent)) -ge "$SECOND_AFTER" ]; then add+=("waited $EPOCHSECONDS"); fi
+    add+=("claim $builder $id $EPOCHSECONDS")
+    if write_queue "${kept[@]}" "${add[@]}"; then break; fi
     sleep "0.$((RANDOM % 5 + 1))"
   done
-  if [ "$builder" = 2 ]; then affinity+=/2; fi
+  if [ "$builder" != 1 ]; then affinity+="/$builder"; fi
   # Also if the claim couldn't be written: the builder writes it when the call starts.
   forward=("--queue=$queue" "--claim=$builder $id")
   for arg in cwd timeout request-id; do
@@ -264,8 +290,8 @@ done
 
 # clippy and check share no build output with build and test, so a builder of their own
 # costs no extra compiling, and a clippy need not wait for a long test. Browser tests go
-# there too: one that hangs would hold up every build. No third builder for them, because
-# each one takes a place on the machines.
+# there too: one that hangs would hold up every build. They get no queue of their own,
+# because each builder takes a place on the machines.
 lane=build
 if [[ "${cmd,,}" =~ playwright|puppeteer|chromium ]]; then
   lane=check

@@ -85,13 +85,18 @@ job 14 plain "$web"
 job 15 plain 'mkdir -p out/many && cd out/many && seq 20001 | xargs touch && echo changed >> ../../src/lib.rs'
 job 16 plain "ls && $web"
 job 17 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo test 2>&1 | tail -n 3'
+# cargo-nextest's failures, in colour, hidden by a pipe.
+job 18 one 'echo "#[test] fn bad() { panic!() }" >> src/lib.rs; cargo nextest run --color always 2>&1 | tail -n 3'
+# mold links what cargo builds, and pytest-xdist takes 8 workers.
+job 19 one 'cargo test -q && readelf -p .comment "$(find target/debug -name "smoke-*" -type f -executable | head -n 1)"
+  echo "def test_a(): pass" > /tmp/test_a.py; cd /tmp && pytest -n auto -p no:cacheprovider test_a.py'
 # Calls 2 and 12 have claims; what the queue holds during and after them.
 queue=refs/caos/linux-rust/q
 for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" > "jobs/$n/claim"; done
 printf '; held() { caos cat-object "$(cat /cas/refs/q)"; }; until held | grep "^runs 1 call-2"; do sleep 0.1; done; held' >> jobs/2/cmd
 mkdir cas/refs cas/objects
 printf start > cas/refs/q
-printf 'commit 0\n\nruns 1 dead 1 2 warm\nclaim 1 gone 5\nclaim 2 other 6\nclaim 1 call-2 7\nclaim 1 call-12 8\n' > cas/objects/start
+printf 'commit 0\n\nwaited 9\nruns 1 dead 1 2 warm\nclaim 1 gone 5\nclaim 2 other 6\nclaim 1 call-2 7\nclaim 1 call-12 8\n' > cas/objects/start
 echo $((EPOCHSECONDS - 1000)) > jobs/1/sent
 echo $((EPOCHSECONDS + 1000)) > jobs/2/sent # a clock that is ahead
 cp -R jobs/1 cas/args
@@ -160,7 +165,7 @@ lane_of check 'CHROMIUM_PATH=/bin/browser npm test' # in capitals only
 lane_of build 'cargo build && node --test tests/plain.test.js'
 
 # The builder for each state of the queue, or "wait": <expected> <seconds since the
-# call> <claim or end, with its age in place of a time>...
+# call> <claim, end or wait, with its age in place of a time>...
 builder_of() {
   local expected="$1" age="$2" line word now=$EPOCHSECONDS dir="queue/$((++queues))" name got
   shift 2
@@ -201,6 +206,7 @@ builder_of() {
     case "$(grep -- --affinity= "$dir/request")" in
       --affinity=smoke/build/0123456789ab) got=1 ;;
       --affinity=smoke/build/0123456789ab/2) got=2 ;;
+      --affinity=smoke/build/0123456789ab/3) got=3 ;;
       *) got=unknown ;;
     esac
     name="$(sed -n 's/^--claim=//p' "$dir/request")"
@@ -209,6 +215,11 @@ builder_of() {
       # The claim stands behind the others, and what is too old is gone.
       grep -q "^claim $name [0-9]*$" <<< "$(tail -n 1 "$dir/objects/$(cat "$dir"/refs/*)")"
       if grep -q ' old ' "$dir/objects/$(cat "$dir"/refs/*)"; then echo "an old claim stayed"; return 1; fi
+      # A wait of a minute or more is recorded, and one of 15 minutes ago is gone.
+      if [ "$age" -ge 60 ]; then grep -q "^waited [0-9]*$" "$dir/objects/$(cat "$dir"/refs/*)"; fi
+      while read -r word line; do
+        if [ "$word" = waited ] && [ $((now - line)) -ge 900 ]; then echo "an old wait stayed"; return 1; fi
+      done < "$dir/objects/$(cat "$dir"/refs/*)"
     fi
   fi
   if [ "$got" != "$expected" ]; then echo "expected builder $expected, got $got for: $age $*"; return 1; fi
@@ -243,13 +254,34 @@ builder_of wait 20 'runs 1 a 90s 30s cold'
 builder_of 2 30 'runs 1 a 10s 10s cold' # a second short call before this one
 # Unless the second one is busy too.
 builder_of wait 60 'runs 1 a 70s 10s cold' 'runs 2 b 65s 5s cold'
-# Both are busy: never a third.
+# Both are busy, and no other call has waited long: no third.
 builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
 builder_of 1 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm'
 builder_of 2 60 'runs 2 b 90s 30s warm' 'runs 1 a 80s 20s warm'
 builder_of 2 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm' 'claim 1 c 70s'
 # The second one finds no place on the machines: no other call goes there.
 builder_of 1 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s'
+# The third: when both are busy and two calls waited, this one included.
+busy=('runs 1 a 90s 30s warm' 'runs 2 b 80s 20s warm')
+builder_of 3 60 "${busy[@]}" 'waited 100s'
+builder_of 3 0 "${busy[@]}" 'waited 100s' 'waited 800s'
+builder_of wait 0 "${busy[@]}" 'waited 100s'
+builder_of 1 60 "${busy[@]}" 'waited 901s'
+builder_of 3 100 'runs 1 a 200s 10s cold' 'runs 2 b 90s 10s cold' 'waited 120s'
+builder_of wait 100 'runs 1 a 200s 10s cold' 'waited 100s' 'waited 200s' # the second is free
+# Open and free, it is like a warm second builder, for 15 idle minutes.
+builder_of 3 0 "${busy[@]}" 'ended 3 800s'
+builder_of wait 0 "${busy[@]}" 'ended 3 901s'
+builder_of 2 0 'runs 1 a 10s 10s warm' 'ended 2 100s' 'ended 3 50s'
+builder_of 3 60 'runs 1 a 70s 10s warm' 'ended 2 1000s' 'ended 3 50s' # not the cold second one
+builder_of 3 0 'ended 1 200s' 'ended 2 300s' 'ended 3 100s'
+builder_of 1 0 'ended 1 2000s' 'ended 3 1000s'
+# Busy, it takes its share.
+builder_of 3 60 "${busy[@]}" 'claim 1 c 70s' 'claim 2 d 70s' 'runs 3 e 30s 5s cold'
+# A third or a second one that finds no place holds back only itself.
+builder_of 2 60 "${busy[@]}" 'claim 1 c 70s' 'claim 3 d 130s'
+builder_of 3 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s' 'runs 3 e 80s 5s warm'
+builder_of 3 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s' 'waited 100s'
 # Cancelled before its turn, and a builder that died in its call.
 builder_of 1 0 'ended 1 40s' 'claim 1 old 200s'
 builder_of 1 0 'runs 1 old 400s 181s warm'
@@ -262,7 +294,7 @@ grep -qEx -- '--sent=[0-9]{10}' cas/request
 grep -qx -- '--affinity=smoke/build/0123456789ab' cas/request
 in_image "$1" python3 builder.py
 
-for n in $(seq 17); do
+for n in $(seq 19); do
   echo "== call $n"
   cat "cas/done/$n/stdout"
 done
@@ -323,13 +355,15 @@ says 2 '^runs 1 call-2 [0-9]{10} [0-9]{10} warm$'
 lacks 2 '^claim 1 call-2|^runs 1 dead'
 says 2 '^claim 1 call-12 8$'
 says 2 '^claim 2 other 6$'
+says 2 '^waited 9$'
 lacks 2 '^claim 1 gone'
-says 2 'of this builder, warm target/, builder 1 of 2\)$'
-lacks 3 'builder 1 of 2'
-left="$(grep -E '^(claim|ended)' "cas/objects/$(cat cas/refs/q)")"
+says 2 'of this builder, warm target/, builder 1 of 3\)$'
+lacks 3 'builder 1 of 3'
+left="$(grep -E '^(claim|ended|waited)' "cas/objects/$(cat cas/refs/q)")"
 grep -qx 'claim 2 other 6' <<< "$left"
+grep -qx 'waited 9' <<< "$left"
 grep -qEx 'ended 1 [0-9]{10}' <<< "$left"
-[ "$(wc -l <<< "$left")" = 2 ]
+[ "$(wc -l <<< "$left")" = 3 ]
 # Cargo's build folders are never saved, and stay for the next call. Other new files are saved.
 says 13 '^answer 42$'
 [ "$(cat cas/new-tree-13/new-file)" = new ]
@@ -353,3 +387,8 @@ says 17 '^exit: 0$'
 says 17 'Use `set -o pipefail` when you pipe'
 says 17 '^timing: .*, cargo printed a failure\)$'
 lacks 16 'cargo printed a failure'
+says 18 '^exit: 0$'
+says 18 '^timing: .*, cargo printed a failure\)$'
+says 19 '^exit: 0$'
+says 19 ' mold [0-9]'
+says 19 '8/8 workers'

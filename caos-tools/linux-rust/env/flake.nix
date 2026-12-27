@@ -18,7 +18,43 @@
             ps.pyyaml
             ps.httpx
             ps.pydantic
+            ps.pytest-xdist
           ]);
+          # gcc with mold as its `ld`, inside nixpkgs' wrapper, which gives a program the
+          # paths of the /nix/store libraries it links. mold-unwrapped: pkgs.mold is itself
+          # such a wrapper.
+          moldCc = pkgs.stdenv.cc.override {
+            bintools = pkgs.stdenv.cc.bintools.overrideAttrs {
+              ld = "${pkgs.mold-unwrapped}/bin/ld.mold";
+            };
+          };
+          # Since 1.90, rustc on x86_64 asks `cc` for the lld of its own toolchain
+          # (`-B<toolchain>/.../gcc-ld -fuse-ld=lld`), which would pass `ld` by. This `cc`
+          # drops both. A link whose arguments rustc puts in an @file stays with lld.
+          ccWithMold = pkgs.runCommand "linux-rust-cc" { } ''
+            mkdir -p $out/bin
+            ln -s ${moldCc}/bin/* $out/bin/
+            rm $out/bin/cc
+            cat > $out/bin/cc <<'END'
+            #!${pkgs.bash}/bin/bash
+            own_lld=
+            for arg; do
+              if [[ "$arg" = -B*/lib/rustlib/*/bin/gcc-ld ]]; then own_lld=yes; fi
+            done
+            if [ -n "$own_lld" ]; then
+              args=()
+              for arg; do
+                case "$arg" in
+                  -B*/lib/rustlib/*/bin/gcc-ld | -fuse-ld=lld) ;;
+                  *) args+=("$arg") ;;
+                esac
+              done
+              set -- "''${args[@]}"
+            fi
+            exec ${moldCc}/bin/cc "$@"
+            END
+            chmod +x $out/bin/cc
+          '';
           # Chromium's own sandbox needs user namespaces, which a job doesn't have. Playwright
           # starts it without; this is for programs that start it themselves.
           chromiumNoSandbox = pkgs.writeShellScriptBin "chromium-no-sandbox" ''
@@ -63,7 +99,8 @@
             pkgs.nodejs_22
             # rustup, not a fixed toolchain: every repository names its own.
             pkgs.rustup
-            pkgs.stdenv.cc
+            pkgs.cargo-nextest
+            ccWithMold
             pkgs.cmake
             pkgs.ninja
             pkgs.perl
@@ -199,6 +236,7 @@
               "RUSTUP_HOME=/tmp/rustup"
               # A machine has 16 cores for 10 jobs.
               "CARGO_BUILD_JOBS=8"
+              "PYTEST_XDIST_AUTO_NUM_WORKERS=8" # `pytest -n auto`, likewise
               "CC=gcc"
               # The builder stays after a call (builder.py). A job that finds no place
               # may take its place once it has been idle this long: longer than the usual
