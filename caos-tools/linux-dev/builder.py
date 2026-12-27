@@ -361,7 +361,9 @@ def call(number, keyed, keep_in_tmp, slot):
     caos("put", WORK, new_tree)
     lap("save")
 
-    place = f"slot {slot}, call {number} of this container" if keyed else "own container"
+    place = f"call {number} of this container" if keyed else "own container"
+    if slot:
+        place = f"slot {slot}, {place}"
     result = BASE / "result"
     remove(result)
     result.mkdir()
