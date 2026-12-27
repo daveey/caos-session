@@ -198,7 +198,7 @@
               "UV_CACHE_DIR=/tmp/uv-cache"
               "NPM_CONFIG_CACHE=/tmp/npm-cache"
               "PLAYWRIGHT_BROWSERS_PATH=/tmp/ms-playwright"
-              # A link into the cache would let a change in one .venv reach every later one.
+              # A .venv gets copies of the files in the cache, not links to them.
               "UV_LINK_MODE=copy"
               # A slot stays after a call (builder.py). A job that finds no place may take
               # its place once it has been idle this long.
