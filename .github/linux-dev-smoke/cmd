@@ -7,6 +7,19 @@ printf 'import os\ndef test_workers():\n    assert os.environ["PYTEST_XDIST_WORK
 pytest -n auto -q -p no:cacheprovider /tmp/xdist
 setsid --wait flock /tmp/lock true
 /usr/bin/setsid --version > /dev/null
+# zip and unzip, and the single programs taken from larger packages.
+mkdir /tmp/programs
+cd /tmp/programs
+printf '\000\001a text in a binary\000' > binary
+zip -q binary.zip binary
+unzip -q binary.zip -d unpacked
+cmp binary unpacked/binary
+ssh-keygen -q -t ed25519 -N "" -f key
+grep -q "^ssh-ed25519 " key.pub
+ldd "$(command -v git)" | grep -q "libc\.so"
+strings binary | grep -qx "a text in a binary"
+echo "single programs work"
+cd - > /dev/null
 initdb -D /tmp/pg -U postgres > /dev/null
 pg_ctl -D /tmp/pg -w -o "-k /tmp -c listen_addresses=" -l /tmp/pg.log start > /dev/null
 echo "postgres says $(psql -h /tmp -U postgres -tAc 'select 6*7')"
