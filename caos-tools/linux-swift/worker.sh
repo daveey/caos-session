@@ -1,300 +1,266 @@
 #!/usr/bin/env bash
+# caos-tools/linux-swift: sends the call to a builder of its repository.
+#
+# A builder (builder.py) is a resident worker: its container stays after a call, with
+# SwiftPM's cache and .build/ in it, and the server hands it every later call that has the
+# same `affinity`, one at a time. This script only works out that name. It runs on
+# std/bash, which has no sed, awk or git. The queue is that of caos-tools/linux-rust.
+#
+# A repository has one queue and at most two builders. The second one costs a place on the
+# machines and starts with an empty .build/, so a call waits up to SECOND_AFTER seconds for
+# the first, or COLD_AFTER while the first itself builds from an empty .build/: what it has
+# built so far saves this call more than the wait costs. Only if that build began less than
+# YOUNG seconds before this call, and the second builder has no call, it waits YOUNG_AFTER,
+# enough for a short command to end: the second builder would be done about as early. The
+# wait is a continuation (`caos ref-then`): this script ends, and runs again when the
+# queue has changed or the time is over.
 set -euo pipefail
-
-CAOS_CAS_DIR="${CAOS_CAS_DIR:-/cas}"
-TMP_BASE="${TMPDIR:-/tmp}"
-RES="$TMP_BASE/caos-linux-swift-result"
-rm -rf "$RES"
-mkdir -p "$RES"
-
-# Seconds since the last call, for the timing line: a slow call says where its
-# time went (reading the tree, the command itself, or writing the result).
-now_ms() { local ns; ns="$(date +%s%N)"; printf '%s' "$((ns / 1000000))"; }
-LAP_MS="$(now_ms)"
-lap() {
-  local now ms
-  now="$(now_ms)"
-  ms=$((now - LAP_MS))
-  LAP_MS="$now"
-  printf -v "$1" '%d.%ds' "$((ms / 1000))" "$((ms % 1000 / 100))"
-}
+sent=$EPOCHSECONDS
+SECOND_AFTER=60
+COLD_AFTER=300
+YOUNG=60
+YOUNG_AFTER=20
+# A builder that ended a call this long ago still has its place: CAOS_RESIDENT_IDLE_SECS in
+# env/flake.nix. After that a job that finds no place may take it.
+WARM=900
 
 refuse() {
-  printf '%s\n' "$1" > "$RES/stdout"
-  printf 'refused\n' > "$RES/failed"
-  caos put "$RES" "$CAOS_CAS_DIR/out"
+  local res=/tmp/linux-swift-refused
+  mkdir -p "$res"
+  printf 'caos-tools/linux-swift: %s\n' "$1" > "$res/stdout"
+  printf 'refused\n' > "$res/failed"
+  caos put "$res" /cas/out
   exit 0
 }
 
-if [ ! -e "$CAOS_CAS_DIR/args/root" ]; then
-  refuse "caos-tools/linux-swift requires a 'root' argument naming an imported source-tree layer (e.g. sources/<repo>/01-<name>)"
-fi
+# Where the queue's calls are: a ref whose commit message has these lines, for builder 1
+# and 2, in the calls' order:
+#   claim <builder> <id> <time>                        sent there, not started
+#   runs <builder> <id> <start> <last sign> cold|warm  renewed every minute
+#   ended <builder> <time>                             its last call
+# worker.sh writes the first, builder.py the others. They only choose the builder: a wrong
+# or missing line costs time, and never runs two calls in one checkout.
+CALL_STALE=1800 # a claim whose call was perhaps cancelled
+SIGN_STALE=180  # a builder that died in a call
 
-KIND="$(caos kind "$CAOS_CAS_DIR/args/root" 2>/dev/null || true)"
-if [ "$KIND" != "commit" ]; then
-  refuse "root must name an imported source-tree commit layer (e.g. sources/<repo>/01-<name>), got kind '$KIND'"
-fi
+ask() { timeout 10 caos "$@"; }
 
-if [ ! -e "$CAOS_CAS_DIR/args/cmd" ]; then
-  refuse "missing required 'cmd' argument"
-fi
-caos get "$CAOS_CAS_DIR/args/cmd"
-CMD="$(cat "$CAOS_CAS_DIR/args/cmd")"
+read_queue() { # sets lines and head; fails if the server doesn't answer
+  local at="/cas/queue-$((++reads))" code=0 object
+  lines=()
+  head=absent
+  ask ref-get "$queue" "$at" || code=$?
+  if [ "$code" = 2 ]; then return 0; fi
+  if [ "$code" != 0 ]; then return 1; fi
+  head="$(ask hash "$at")" || return 1
+  object="$(ask cat-object "$head")" || return 1
+  mapfile -t lines < <(grep -E '^(claim|runs|ended) ' <<< "$object")
+}
 
-# A cold build and all of a repository's tests fit.
-TIMEOUT="${LINUX_SWIFT_TIMEOUT:-1500}"
+write_queue() { # <line>...; fails if another call was faster
+  local empty=/tmp/linux-swift-empty commit=/tmp/linux-swift-commit tree new
+  : > "$empty"
+  tree="$(ask put-object tree "$empty")" || return 1
+  {
+    printf 'tree %s\n' "$tree"
+    printf '%s linux-swift <linux-swift@caos> '"$EPOCHSECONDS"' +0000\n' author committer
+    printf '\nlinux-swift queue\n\n'
+    printf '%s\n' "$@"
+  } > "$commit"
+  new="$(ask put-object commit "$commit")" || return 1
+  ask ref-set "$queue" "--new=$new" "--expected=$head"
+}
 
-# Many calls share a machine, and the engine sets no limit, so the command gets only
-# this many. Swift still starts one compiler per processor of the machine, and only
-# `--jobs` limits them and their memory: this `swift` comes first in PATH and adds it.
-MAX_CPUS=8
-BIN="$TMP_BASE/caos-linux-swift-bin"
-rm -rf "$BIN"
-mkdir -p "$BIN"
-cat > "$BIN/swift" <<END
-#!/bin/bash
-swift="$(command -v swift)"
-case "\${1:-}" in build|test|run) ;; *) exec "\$swift" "\$@" ;; esac
-for arg in "\$@"; do
-  case "\$arg" in -j*|--jobs|--jobs=*) exec "\$swift" "\$@" ;; esac
-done
-exec "\$swift" "\$1" --jobs $MAX_CPUS "\${@:2}"
-END
-chmod 755 "$BIN/swift"
-
-ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
-caos resolve "$ROOT_HASH" "" "$CAOS_CAS_DIR/resolved-root"
-if [ "$(caos kind "$CAOS_CAS_DIR/resolved-root")" != "tree" ]; then
-  refuse "resolved root is not a directory tree"
-fi
-caos get -r "$CAOS_CAS_DIR/resolved-root"
-lap T_FETCH
-
-WORK="$TMP_BASE/caos-linux-swift-work"
-rm -rf "$WORK"
-cp -RP "$CAOS_CAS_DIR/resolved-root" "$WORK"
-chmod -R u+w "$WORK"
-
-WORK_REAL="$(cd "$WORK" && pwd -P)"
-RUN_CWD="$WORK_REAL"
-if [ -e "$CAOS_CAS_DIR/args/cwd" ]; then
-  caos get "$CAOS_CAS_DIR/args/cwd"
-  REL_CWD="$(cat "$CAOS_CAS_DIR/args/cwd")"
-  case "$REL_CWD" in
-    /*|*..*|"" )
-      if [ -n "$REL_CWD" ]; then
-        refuse "cwd must be a relative path inside root (got '$REL_CWD')"
+# Sets builder to 1 or 2, or to nothing if the call should wait until `patience` seconds
+# after it was sent. Sets kept to the lines that still count.
+choose() {
+  local line kind which id time sign state now=$EPOCHSECONDS late='' stuck=''
+  local count=(0 0 0) first=(0 0 0) ended=(0 0 0) runs=("" "" "")
+  kept=()
+  for line in "${lines[@]}"; do
+    read -r kind which id time sign state <<< "$line"
+    if [ "$kind" = ended ]; then
+      ended[which]=$id
+      kept+=("$line")
+    elif [ "$kind" = runs ] && [ $((now - sign)) -lt "$SIGN_STALE" ]; then
+      runs[which]=$state
+      count[which]=1
+      first[which]=$time
+      kept+=("$line")
+    fi
+  done
+  for line in "${lines[@]}"; do
+    read -r kind which id time <<< "$line"
+    if [ "$kind" != claim ] || [ $((now - time)) -ge "$CALL_STALE" ]; then continue; fi
+    if [ -z "${runs[which]}" ]; then
+      # A builder starts its next call within seconds, so this one was cancelled.
+      if [ "${ended[which]}" -ge "$time" ] && [ $((now - ended[which])) -ge 30 ]; then continue; fi
+      # It finds no place, or was cancelled before. At the first builder others may queue
+      # behind it, as they always did. The second one is no way out then.
+      if [ "${ended[which]}" -lt "$time" ] && [ $((now - time)) -ge 120 ]; then
+        if [ "$which" = 1 ]; then continue; fi
+        stuck=yes
       fi
-      ;;
-    *)
-      if [ ! -d "$WORK_REAL/$REL_CWD" ]; then
-        refuse "cwd '$REL_CWD' does not exist inside root"
-      fi
-      RUN_CWD="$(cd "$WORK_REAL/$REL_CWD" && pwd -P)"
-      case "$RUN_CWD" in
-        "$WORK_REAL"|"$WORK_REAL"/*) ;;
-        *) refuse "cwd '$REL_CWD' escapes root" ;;
-      esac
-      ;;
-  esac
-fi
+    fi
+    if [ "${count[which]}" = 0 ]; then first[which]=$time; fi
+    count[which]=$((count[which] + 1))
+    kept+=("$line")
+  done
 
-lap T_COPY
-OUT_FILE="$TMP_BASE/caos-linux-swift.stdout"
-ERR_FILE="$TMP_BASE/caos-linux-swift.stderr"
-RC_FILE="$TMP_BASE/caos-linux-swift.rc"
-
-python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" "$MAX_CPUS" "$BIN" <<'PY'
-import os, random, signal, subprocess, sys, threading, time
-
-run_cwd, cmd, out_path, err_path, rc_path = sys.argv[1:6]
-limit = int(sys.argv[6])
-max_cpus = int(sys.argv[7])
-bin_dir = sys.argv[8]
-MAX_BYTES = 100_000
-out_buf = bytearray()
-err_buf = bytearray()
-
-def drain(stream, sink):
-    try:
-        while True:
-            # Not read(): it would wait for a full chunk, and what came before would be
-            # lost if a program that the command left running keeps the stream open.
-            chunk = stream.read1(16384)
-            if not chunk:
-                break
-            sink.extend(chunk)
-            if len(sink) > MAX_BYTES * 2:
-                del sink[:-MAX_BYTES]
-    finally:
-        try:
-            stream.close()
-        except OSError:
-            pass
-
-def busy_times():
-    """Processor -> the time that it has worked so far, for all containers of the machine."""
-    times = {}
-    with open("/proc/stat") as f:
-        for line in f:
-            name, *fields = line.split()
-            if name.startswith("cpu") and name[3:].isdigit():
-                # user, nice, system, irq, softirq, steal: all but idle and iowait.
-                times[int(name[3:])] = sum(int(fields[i]) for i in (0, 1, 2, 5, 6, 7))
-    return times
-
-def limit_cpus():
-    """Keep to the `max_cpus` least busy processors. The command inherits it."""
-    allowed = os.sched_getaffinity(0)
-    if len(allowed) <= max_cpus:
-        return
-    before = busy_times()
-    time.sleep(0.2)
-    after = busy_times()
-    # In steps of a quarter of the time (5 ticks of 10 ms), and random among equals:
-    # calls that start together would otherwise follow the same small differences.
-    order = sorted(
-        allowed, key=lambda cpu: ((after.get(cpu, 0) - before.get(cpu, 0)) // 5, random.random())
-    )
-    os.sched_setaffinity(0, order[:max_cpus])
-
-try:
-    limit_cpus()
-except (OSError, ValueError, IndexError) as error:
-    # Better a call without the limit than none.
-    err_buf.extend(f"[caos-tools/linux-swift: no processor limit: {error}]\n".encode())
-
-proc = subprocess.Popen(
-    ["/bin/bash", "-c", cmd],
-    cwd=run_cwd,
-    # Swift colours its errors even into a file, so `grep "error: "` would miss them.
-    env={**os.environ, "NO_COLOR": "1", "PATH": f"{bin_dir}:{os.environ['PATH']}"},
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    start_new_session=True,
-)
-t_out = threading.Thread(target=drain, args=(proc.stdout, out_buf), daemon=True)
-t_err = threading.Thread(target=drain, args=(proc.stderr, err_buf), daemon=True)
-t_out.start()
-t_err.start()
-
-timed_out = False
-try:
-    rc = proc.wait(timeout=limit)
-except subprocess.TimeoutExpired:
-    timed_out = True
-    rc = 124
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        pass
-    proc.wait()
-
-t_out.join(timeout=2.0)
-t_err.join(timeout=2.0)
-if timed_out:
-    err_buf.extend(
-        f"\n[caos-tools/linux-swift: stopped after {limit}s]\n".encode()
-    )
-
-with open(out_path, "wb") as f:
-    f.write(bytes(out_buf[-MAX_BYTES:]))
-with open(err_path, "wb") as f:
-    f.write(bytes(err_buf[-MAX_BYTES:]))
-with open(rc_path, "w") as f:
-    f.write(str(rc))
-PY
-
-RC="$(cat "$RC_FILE")"
-lap T_COMMAND
-
-# A folder that the command write-protected could be neither removed nor saved.
-chmod -R u+rwX "$WORK"
-
-# Strip .git and newly created .gitignore-matched build outputs (.venv/,
-# node_modules/, __pycache__/, .pytest_cache/, .ruff_cache/) that did not exist
-# in the input commit tree so `caos put` stays sub-second and clean.
-rm -rf "$WORK/.git"
-# Build folders go even where the repository doesn't ignore them.
-while IFS= read -r -d '' build; do
-  if [ ! -e "$CAOS_CAS_DIR/resolved-root/${build#"$WORK"/}" ]; then rm -rf "$build"; fi
-done < <(find "$WORK" -name .build -type d -prune -print0)
-# On Linux SwiftPM drops the pins of dependencies that a Package.swift has only for
-# Apple's systems, and without any it deletes the file. Such a loss is undone; a file
-# with a new or changed pin is the command's own work and stays.
-python3 - "$CAOS_CAS_DIR/resolved-root" "$WORK" >> "$ERR_FILE" <<'PY'
-import json, shutil, sys
-from pathlib import Path
-
-def pins(path):
-    data = json.loads(path.read_text())
-    return (data.get("object") or data)["pins"]
-
-def lost_pins(before, after):
-    if not after.is_symlink() and not after.exists():
-        return after.parent.is_dir()
-    if after.is_symlink() or not after.is_file():
-        return False
-    old, new = pins(before), pins(after)
-    return len(new) < len(old) and all(pin in old for pin in new)
-
-tree, work = map(Path, sys.argv[1:])
-for before in tree.rglob("Package.resolved"):
-    if before.is_symlink() or not before.is_file():
-        continue
-    name = before.relative_to(tree)
-    try:
-        if lost_pins(before, work / name):
-            shutil.copyfile(before, work / name)
-            print(f"\n[caos-tools/linux-swift: restored {name}, because pins were gone. SwiftPM drops some on Linux; remove dependencies on a Mac]")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        print(f"\n[caos-tools/linux-swift: {name} not compared: {error}]")
-PY
-if command -v git >/dev/null 2>&1; then
-  CLEAN_GIT="$TMP_BASE/caos-clean.git"
-  rm -rf "$CLEAN_GIT"
-  if git --git-dir="$CLEAN_GIT" init -q 2>/dev/null; then
-    python3 - "$CLEAN_GIT" "$WORK" "$CAOS_CAS_DIR/resolved-root" <<'PY' || true
-import os, shutil, subprocess, sys
-git_dir, work, orig = sys.argv[1], sys.argv[2], sys.argv[3]
-out = subprocess.check_output(
-    ["git", f"--git-dir={git_dir}", f"--work-tree={work}", "ls-files", "--others", "-i", "--exclude-standard", "--directory", "-z"],
-)
-for raw in out.split(b"\0"):
-    if not raw:
-        continue
-    rel = raw.decode("utf-8", "surrogateescape").rstrip("/")
-    if not rel or ".." in rel.split("/"):
-        continue
-    orig_path = os.path.join(orig, rel)
-    work_path = os.path.join(work, rel)
-    if os.path.lexists(orig_path) or not os.path.lexists(work_path):
-        continue
-    if os.path.isdir(work_path) and not os.path.islink(work_path):
-        shutil.rmtree(work_path, ignore_errors=True)
-    else:
-        try:
-            os.unlink(work_path)
-        except OSError:
-            pass
-PY
+  patience=$SECOND_AFTER
+  if [ "${runs[1]}" = cold ] || { [ -z "${runs[1]}" ] && [ $((first[1] - ended[1])) -ge "$WARM" ]; }; then
+    patience=$COLD_AFTER
+    if [ "${count[2]}" = 0 ] && [ $((sent - first[1])) -lt "$YOUNG" ]; then patience=$YOUNG_AFTER; fi
   fi
-  rm -rf "$CLEAN_GIT"
+  if [ $((now - sent)) -ge "$patience" ]; then late=yes; fi
+  builder=
+  if [ "${count[1]}" = 0 ]; then
+    builder=1
+    # Both are free: the one that is more likely to be there still. After an idle hour the
+    # server ends both.
+    if [ "${count[2]}" = 0 ] && [ "${ended[2]}" -gt "${ended[1]}" ] &&
+      [ $((now - ended[2])) -lt 3600 ]; then
+      builder=2
+    fi
+  elif [ "${count[2]}" = 0 ] && { [ $((now - ended[2])) -lt "$WARM" ] || [ -n "$late" ]; }; then
+    builder=2
+  elif [ -n "$late" ]; then
+    # Both are busy: the shorter queue, or the one whose first call has run longer.
+    builder=1
+    if [ -z "$stuck" ] && { [ "${count[2]}" -lt "${count[1]}" ] ||
+      { [ "${count[2]}" = "${count[1]}" ] && [ "${first[2]}" -lt "${first[1]}" ]; }; }; then
+      builder=2
+    fi
+  fi
+}
+
+# Sends the call to a builder, or waits. Without an answer about the queue the call goes
+# to the first builder, as if there were no second.
+send() { # <queue's name>
+  local version affinity request forward=() arg id left again line
+  # The builder's hash is part of the name, so that a new version of this tool starts a
+  # builder of its own instead of going to one that still runs the old builder.py.
+  version="$(caos hash /cas/args/builder)"
+  affinity="$1/${version:0:12}"
+  queue="$(printf %s "$affinity" | sha1sum)"
+  queue="refs/caos/linux-swift/${queue%% *}"
+  id="$sent-$RANDOM$RANDOM$RANDOM"
+  reads=0
+  builder=1
+  for _ in 1 2 3 4 5 6 7 8; do
+    if ! read_queue; then builder=1; break; fi
+    # A claim that was written although its answer got lost.
+    for line in "${lines[@]}"; do
+      if [[ "$line" = "claim $builder $id "* ]]; then break 2; fi
+    done
+    choose
+    if [ -z "$builder" ]; then
+      left=$((sent + patience - EPOCHSECONDS))
+      if [ "$left" -lt 1 ]; then left=1; fi
+      if [ "$left" -gt "$patience" ]; then left=$patience; fi
+      # The first run's own arguments every time, so that they don't pile up. The round
+      # makes each run's arguments new: the server takes equal ones for a loop.
+      first_args="${first_args:-$(caos hash /cas/args)}"
+      if again="$(caos curry "--base:hash=$first_args" "--first-args=$first_args" "--queue=$1" \
+        "--sent=$sent" "--round=$((round + 1))")" &&
+        caos ref-then "$queue" "--expected=$head" "--timeout=$left" "--then:hash=$again" --catch; then
+        exit 0
+      fi
+      builder=1
+      break
+    fi
+    if write_queue "${kept[@]}" "claim $builder $id $EPOCHSECONDS"; then break; fi
+    sleep "0.$((RANDOM % 5 + 1))"
+  done
+  if [ "$builder" = 2 ]; then affinity+=/2; fi
+  # Also if the claim couldn't be written: the builder writes it when the call starts.
+  forward=("--queue=$queue" "--claim=$builder $id")
+  for arg in cwd timeout request-id; do
+    if [ -e "/cas/args/$arg" ]; then forward+=("--$arg:@=/cas/args/$arg"); fi
+  done
+  request="$(caos prepare-request --base:@=/cas/args/builder "--affinity=$affinity" \
+    "--sent=$sent" --root:@=/cas/args/root --cmd:@=/cas/args/cmd "${forward[@]}")"
+  caos run-request-then "$request"
+  exit 0
+}
+
+round=0
+if [ -e /cas/args/first-args ]; then
+  for arg in first-args queue sent round; do caos get "/cas/args/$arg"; done
+  first_args="$(cat /cas/args/first-args)"
+  sent="$(cat /cas/args/sent)"
+  round="$(cat /cas/args/round)"
+  send "$(cat /cas/args/queue)"
 fi
 
-lap T_CLEAN
-caos put "$WORK" "$CAOS_CAS_DIR/newtree"
-lap T_SAVE
+if [ ! -e /cas/args/root ] && [ ! -L /cas/args/root ]; then
+  refuse "requires a 'root' argument naming an imported source-tree layer (e.g. sources/<repo>/01-<name>)"
+fi
+kind="$(caos kind /cas/args/root 2>/dev/null || true)"
+if [ "$kind" != commit ]; then
+  refuse "root must name an imported source-tree commit layer (e.g. sources/<repo>/01-<name>), got kind '$kind'"
+fi
+if [ ! -e /cas/args/cmd ]; then refuse "missing required 'cmd' argument"; fi
+if [ -e /cas/args/timeout ]; then
+  caos get /cas/args/timeout
+  limit="$(cat /cas/args/timeout)"
+  if ! [[ "$limit" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$limit" -gt 1500 ]; then
+    refuse "timeout must be a whole number of seconds from 1 to 1500 (got '$limit')"
+  fi
+fi
 
-{
-  printf 'exit: %s\nstdout:\n' "$RC"
-  cat "$OUT_FILE"
-  printf '\nstderr:\n'
-  cat "$ERR_FILE"
-  printf '\ntiming: fetch %s, copy %s, command %s, clean %s, save %s\n' \
-    "$T_FETCH" "$T_COPY" "$T_COMMAND" "$T_CLEAN" "$T_SAVE"
-} > "$RES/stdout"
+caos resolve "$(caos hash /cas/args/root)" "" /cas/tree
+if [ "$(caos kind /cas/tree)" != tree ]; then refuse "resolved root is not a directory tree"; fi
+caos get /cas/tree
 
-ln -s "$CAOS_CAS_DIR/newtree" "$RES/root"
-caos put "$RES" "$CAOS_CAS_DIR/out"
+# A call isn't told which repository its tree is from, so the name is that of the package
+# in Package.swift: the first `name: "..."` from `Package(` on, whole-line comments aside.
+# It stays the same while versions and dependencies change. Prints nothing if there is none.
+name_in() {
+  local line inside='' pattern='name:[[:space:]]*"([^"]+)"'
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ ^[[:space:]]*// ]]; then continue; fi
+    if [ -z "$inside" ]; then
+      if [[ "$line" != *'Package('* ]]; then continue; fi
+      inside=yes
+      line="${line#*Package(}"
+    fi
+    if [[ "$line" =~ $pattern ]]; then
+      printf %s "${BASH_REMATCH[1]}"
+      return
+    fi
+  done < "$1"
+}
+
+# The Package.swift nearest the top counts, and of several in equally deep folders the
+# first by path, in byte order; hidden folders don't. The search ends two folders down:
+# every folder must be fetched before its files show. The folder's path goes in front of
+# the name, so that common package names in two repositories stay apart. A manifest without
+# a name to read gets its folder's name.
+repo=no-package
+export LC_ALL=C
+shopt -s nullglob
+folders=(/cas/tree)
+for depth in 0 1 2; do
+  for folder in "${folders[@]}"; do
+    if [ ! -f "$folder/Package.swift" ] || [ -L "$folder/Package.swift" ]; then continue; fi
+    caos get "$folder/Package.swift"
+    name="$(name_in "$folder/Package.swift")"
+    repo="${folder#/cas/tree}/${name:-${folder##*/}}"
+    repo="${repo#/}"
+    break 2
+  done
+  if [ "$depth" = 2 ]; then break; fi
+  below=()
+  for folder in "${folders[@]}"; do
+    for path in "$folder"/*/; do
+      path="${path%/}"
+      if [ ! -L "$path" ]; then below+=("$path"); fi
+    done
+  done
+  if [ "${#below[@]}" = 0 ]; then break; fi
+  folders=("${below[@]}")
+  printf '%s\0' "${folders[@]}" | xargs -0 -n 1 -P 16 caos get
+done
+
+send "$repo"

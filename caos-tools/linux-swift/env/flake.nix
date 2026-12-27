@@ -62,6 +62,13 @@
           "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
           "GIT_SSL_CAINFO=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
           "PYTHONDONTWRITEBYTECODE=1"
+          # SwiftPM's downloads, which the builder keeps between calls (builder.py).
+          "XDG_CACHE_HOME=/tmp/swiftpm-cache"
+          # The builder stays after a call. A job that finds no place may take its place
+          # once it has been idle this long, as in linux-rust.
+          "CAOS_RESIDENT=1"
+          "CAOS_RESIDENT_IDLE_SECS=900"
+          "CAOS_RESIDENT_MAX_SECS=43200"
         ];
       };
     };
