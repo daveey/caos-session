@@ -23,7 +23,7 @@
           # Chromium's own sandbox needs user namespaces, which a job doesn't have. Playwright
           # starts it without; this is for programs that start it themselves.
           chromiumNoSandbox = pkgs.writeShellScriptBin "chromium-no-sandbox" ''
-            browsers="''${PLAYWRIGHT_BROWSERS_PATH:-/tmp/.cache/ms-playwright}"
+            browsers="''${PLAYWRIGHT_BROWSERS_PATH:-/tmp/ms-playwright}"
             chrome="$(printf '%s\n' "$browsers"/chromium-*/chrome-linux*/chrome | sort -V | tail -n 1)"
             if [ ! -x "$chrome" ]; then
               echo "chromium-no-sandbox: no Chromium in $browsers: run \`npx playwright install chromium\` first" >&2
@@ -193,10 +193,18 @@
               }"
               "PYTHONDONTWRITEBYTECODE=1"
               # `pytest -n auto` starts as many workers as a command gets processors (see
-              # worker.sh), also where xdist counts all of the machine's.
+              # builder.py), also where xdist counts all of the machine's.
               "PYTEST_XDIST_AUTO_NUM_WORKERS=8"
               "UV_CACHE_DIR=/tmp/uv-cache"
               "NPM_CONFIG_CACHE=/tmp/npm-cache"
+              "PLAYWRIGHT_BROWSERS_PATH=/tmp/ms-playwright"
+              # A link into the cache would let a change in one .venv reach every later one.
+              "UV_LINK_MODE=copy"
+              # A slot stays after a call (builder.py). A job that finds no place may take
+              # its place once it has been idle this long.
+              "CAOS_RESIDENT=1"
+              "CAOS_RESIDENT_IDLE_SECS=300"
+              "CAOS_RESIDENT_MAX_SECS=43200"
             ];
           };
         };
