@@ -93,7 +93,7 @@ job 19 one 'cargo test -q && readelf -p .comment "$(find target/debug -name "smo
 # zip and unzip, and the single programs taken from larger packages.
 job 20 one 'mkdir /tmp/programs &&
   cd /tmp/programs &&
-  printf '\000\001a text in a binary\000' > binary &&
+  printf "\000\001a text in a binary\000" > binary &&
   zip -q binary.zip binary &&
   unzip -q binary.zip -d unpacked &&
   cmp binary unpacked/binary &&

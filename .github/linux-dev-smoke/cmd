@@ -10,7 +10,7 @@ setsid --wait flock /tmp/lock true
 # zip and unzip, and the single programs taken from larger packages.
 mkdir /tmp/programs
 cd /tmp/programs
-printf '\000\001a text in a binary\000' > binary
+printf "\000\001a text in a binary\000" > binary
 zip -q binary.zip binary
 unzip -q binary.zip -d unpacked
 cmp binary unpacked/binary
