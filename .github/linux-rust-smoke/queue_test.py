@@ -67,6 +67,32 @@ choose
 [ -z "$builder" ]
 ''')
 
+    def test_existing_smoke_routing_matrix(self):
+        smoke = (ROOT / ".github/linux-rust-smoke/run.sh").read_text()
+        cases = smoke.split("queues=0\n", 1)[1].split('in_image "$1" bash worker.sh', 1)[0]
+        # Use the same routing cases as image CI without staging /cas or Docker.
+        cases = cases.replace("RACE=1 builder_of", "builder_of")
+        self.check('''
+builder_of() {
+  local expected="$1" age="$2" now=$EPOCHSECONDS line word
+  shift 2
+  sent=$((now - age))
+  lines=()
+  for line in "$@"; do
+    local converted=""
+    for word in $line; do
+      if [[ "$word" =~ ^[0-9]+s$ ]]; then word=$((now - ${word%s})); fi
+      converted+="$word "
+    done
+    lines+=("$converted")
+  done
+  choose
+  [ "${builder:-wait}" = "$expected" ] || {
+    echo "expected $expected got ${builder:-wait}: $age $*"; exit 1;
+  }
+}
+''' + cases)
+
     def test_failed_reads_do_not_dispatch(self):
         self.check('''
 refuse() { printf '%s\\n' "$1"; exit 0; }
