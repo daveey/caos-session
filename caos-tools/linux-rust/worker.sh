@@ -153,10 +153,10 @@ choose() {
   fi
 }
 
-# Sends the call to a builder, or waits. Without an answer about the queue the call goes
-# to the first builder, as if there were no other.
+# Sends the call only after reserving a free builder, or waits without holding
+# a resident checkout. A broken queue must not silently funnel calls into builder 1.
 send() { # <queue's name>
-  local version affinity request forward=() arg id left again line add
+  local version affinity request forward=() arg id left again line add reserved=''
   # The builder's hash is part of the name, so that a new version of this tool starts a
   # builder of its own instead of going to one that still runs the old builder.py.
   version="$(caos hash /cas/args/builder)"
