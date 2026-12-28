@@ -191,7 +191,7 @@ send() { # <queue's name>
   done
   if [ -z "$reserved" ]; then refuse "cannot reserve a builder; nothing was dispatched; retry this call"; fi
   if [ "$builder" != 1 ]; then affinity+="/$builder"; fi
-  # Also if the claim couldn't be written: the builder writes it when the call starts.
+  # The reservation is committed before dispatch; other callers can wait for it.
   forward=("--queue=$queue" "--claim=$builder $id")
   for arg in cwd timeout request-id; do
     if [ -e "/cas/args/$arg" ]; then forward+=("--$arg:@=/cas/args/$arg"); fi
