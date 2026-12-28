@@ -38,7 +38,7 @@ MAX_OUTPUT = 100_000
 # `--jobs` limits them and their memory: a `swift` that comes first in PATH adds it.
 MAX_CPUS = 8
 # The options of `swift run` that take the next argument as their value, so that this one
-# isn't the program's name: from `swift run --help-hidden` of the image's Swift (6.4.4).
+# isn't the program's name: verified against `swift run --help-hidden` of Swift 6.3.2.
 RUN_VALUE_OPTIONS = """
     --package-path --cache-path --config-path --security-path --scratch-path --build-path
     --multiroot-data-file --destination --experimental-swift-sdks-path --swift-sdks-path
@@ -49,7 +49,7 @@ RUN_VALUE_OPTIONS = """
     --triple --sdk --toolchain --arch --experimental-swift-sdk --swift-sdk --sanitize
     --explicit-target-dependency-import-check --build-system -debug-info-format
     --experimental-test-entry-point-path --experimental-lto-mode
-    --experimental-trace-events-file --experimental-codesize-profile-output-dir --traits
+    --traits
 """.split()
 # For .build/ and SwiftPM's cache together. A machine has 200 GB for up to 10 jobs.
 MAX_KEPT_BYTES = 15 * 2**30
@@ -61,7 +61,7 @@ MAX_AGE = float(os.environ.get("CAOS_RESIDENT_MAX_SECS", "43200")) - 7200
 TMP = Path("/tmp")  # HOME too
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", "/tmp/swiftpm-cache"))
 # What stays there between calls, apart from what lay there before the first one.
-KEEP_IN_TMP = {"linux-swift", "swiftpm-cache"}
+KEEP_IN_TMP = {"linux-swift", "swiftpm-cache", "darwin-sdk", "darwin-module-cache", ".darwin-sdk.lock"}
 LEAVE = 10
 queue_reads = 0  # /cas paths are written once
 PR_SET_CHILD_SUBREAPER = 36
@@ -340,29 +340,58 @@ def limit_cpus(allowed):
 
 
 def write_swift():
-    """A `swift` that adds --jobs, written again for every call.
+    """Scan SwiftPM options once, without mistaking `run` program args for options.
 
-    In `swift run`, what follows the program's name is the program's, also a --jobs.
+    Darwin setup is lazy: portable commands don't start Python or fetch the SDK.
     """
     remove(BIN)
     BIN.mkdir()
     (BIN / "swift").write_text(f"""#!/bin/bash
+set -e
 swift="{shutil.which("swift")}"
-case "${{1:-}}" in build|test|run) ;; *) exec "$swift" "$@" ;; esac
-value=
+has_jobs= needs_darwin= has_sdks_path= value=
+case "${{1:-}}" in
+  build|test|run|package) ;;
+  sdk) case "${{2:-}}" in ""|-*) exec "$swift" "$@" ;; esac; needs_darwin=yes ;;
+  *) exec "$swift" "$@" ;;
+esac
 for arg in "${{@:2}}"; do
-  if [ "$value" ]; then value=; continue; fi
-  case "$arg" in -j*|--jobs|--jobs=*) exec "$swift" "$@" ;; esac
-  if [ "$1" = run ]; then
-    case "$arg" in
-      --) break ;;
-      {"|".join(RUN_VALUE_OPTIONS)}) value=yes ;;
-      -*) ;;
-      *) break ;;
-    esac
+  if [ "$value" ]; then
+    if [ "$value" = sdk ]; then
+      case "$arg" in darwin-*) needs_darwin=yes ;; esac
+    fi
+    value=; continue
   fi
+  case "$arg" in
+    --) break ;;
+    -j|--jobs) has_jobs=yes; value=yes ;;
+    -j*|--jobs=*) has_jobs=yes ;;
+    --swift-sdk|--experimental-swift-sdk) value=sdk ;;
+    --swift-sdk=darwin-*|--experimental-swift-sdk=darwin-*) needs_darwin=yes ;;
+    --swift-sdks-path|--experimental-swift-sdks-path) has_sdks_path=yes; value=yes ;;
+    --swift-sdks-path=*|--experimental-swift-sdks-path=*) has_sdks_path=yes ;;
+    {"|".join(RUN_VALUE_OPTIONS)}) value=yes ;;
+    -*) ;;
+    *) if [ "$1" = run ]; then break; fi ;;
+  esac
 done
-exec "$swift" "$1" --jobs {MAX_CPUS} "${{@:2}}"
+extra=()
+case "$1" in
+  build|test|run) if [ ! "$has_jobs" ]; then extra+=(--jobs {MAX_CPUS}); fi ;;
+esac
+if [ "$needs_darwin" ] && [ -e "{ARGS}/sdk" ]; then
+  if [ ! -f /tmp/darwin-sdk/.ready ]; then
+    caos get "{ARGS}/darwin"
+    python3 "{ARGS}/darwin" "{ARGS}/sdk" "$swift"
+  fi
+  if [ ! "$has_sdks_path" ]; then extra+=(--swift-sdks-path /tmp/darwin-sdk); fi
+fi
+if [ "$1" = sdk ]; then
+  set -- "$1" "$2" "${{extra[@]}}" "${{@:3}}"
+else
+  set -- "$1" "${{extra[@]}}" "${{@:2}}"
+fi
+exec "$swift" "$@"
 """)
     (BIN / "swift").chmod(0o755)
 

@@ -10,13 +10,13 @@
     { nixpkgs, ... }:
     let
       pkgs = import nixpkgs { system = "x86_64-linux"; };
-      # nixpkgs has only an old Swift. This is docker.io/library/swift:6.4.4 on Ubuntu.
+      # Match the Apple Swift 6.3.2 interfaces in MacOSX26.5.sdk (Ubuntu 24.04).
       swift = pkgs.dockerTools.pullImage {
         imageName = "swift";
-        imageDigest = "sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e";
-        hash = "sha256-ViVbczepbNXlCP+67CbqYhknRJd7IEBG5bqd7xyKIHs=";
+        imageDigest = "sha256:d02671b53bebdf3be9dd82f51d2912d462fc9a017535272a266480c016e27f07";
+        hash = "sha256-d+mw0MRm8H/HCuRoytD2TFZBIs8QtHdZLa1UF3hXB1c=";
         finalImageName = "swift";
-        finalImageTag = "6.4.4";
+        finalImageTag = "6.3.2";
       };
       programs = [
         pkgs.bash
@@ -29,6 +29,9 @@
         pkgs.gnumake
         pkgs.gnutar
         pkgs.gzip
+        pkgs.zstd
+        pkgs.xz
+        pkgs.llvm
         pkgs.procps
         pkgs.which
         pkgs.curl
@@ -46,6 +49,21 @@
         done
         # Programs that Ubuntu's image lacks, by their usual paths.
         for program in curl jq python3 rg; do ln -s "/bin/$program" $out/usr/bin/; done
+        # clang's -use-ld=lld searches next to /usr/bin/clang. Use upstream LLVM,
+        # not the Swift distribution's Linux-only linker. No toolset linker.path.
+        ln -s ${pkgs.lld}/bin/ld64.lld $out/usr/bin/ld64.lld
+        # SwiftPM's Linux build engine calls the librarian with ar's `crs` syntax,
+        # even for Darwin. llvm-ar understands Mach-O; direct libtool callers keep
+        # the full Darwin interface (including -filelist and deterministic mode).
+        rm $out/bin/llvm-libtool-darwin
+        cat > $out/bin/llvm-libtool-darwin <<'END'
+        #!${pkgs.bash}/bin/bash
+        case "$1" in
+          -*) exec ${pkgs.llvm}/bin/llvm-libtool-darwin "$@" ;;
+          *) exec ${pkgs.llvm}/bin/llvm-ar "$@" ;;
+        esac
+        END
+        chmod 755 $out/bin/llvm-libtool-darwin
         install -m 755 ${./worker} $out/worker
       '';
     in

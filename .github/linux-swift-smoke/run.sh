@@ -7,7 +7,8 @@ tool="$here/../../caos-tools/linux-swift"
 work="$(mktemp -d)"
 cd "$work"
 mkdir -p cas tool layer/bin layer/usr/bin jobs src/one/Sources/Smoke src/one/Tests/SmokeTests
-cp "$tool/worker.sh" "$tool/builder.py" tool/
+cp "$tool/worker.sh" "$tool/builder.py" "$tool/darwin.py" tool/
+cp "$here/test_darwin.py" tool/
 
 # The layer that Chaos adds (std/flake-builder): in it /bin is a directory, not Ubuntu's link.
 install -m 755 "$here/../linux-rust-smoke/caos" layer/usr/bin/caos
@@ -188,6 +189,8 @@ for bad in 0 1501 2m; do
   grep -q 'timeout must be' "bad/$bad/out/stdout"
 done
 
+printf 'python3 /tool/test_darwin.py /tool\n' > tool/test-darwin.sh
+in_image bash test-darwin.sh
 in_image bash worker.sh
 grep -qx -- '--affinity=Smoke/0123456789ab' cas/request
 in_image python3 builder.py
@@ -209,7 +212,11 @@ cmp src/one/Package.resolved cas/new-tree-1/Package.resolved
 says 2 '^exit: 0$'
 says 2 'warm \.build/, builder 1 of 2'
 says 2 '^org\.swift\.swiftpm$'
-lacks 2 '^\[[0-9]+ ?/ ?[0-9]+\]'
+# No build step runs again. Swift 6.3.2 lists these two of its own on every build.
+if grep -E '^\[[0-9]+ ?/ ?[0-9]+\]' cas/done/2/stdout |
+  grep -Ev '^\[0/[0-9]+\] (Planning build|Write swift-version-[0-9A-F]+\.txt)$'; then
+  echo "call 2 built again"; exit 1
+fi
 lacks 2 '^(leftover|leak|sleep|\.gitconfig)$'
 # Another tree: what differs is compiled again, and no file is left over.
 says 3 '^answer 43$'
