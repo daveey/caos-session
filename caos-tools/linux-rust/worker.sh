@@ -190,9 +190,10 @@ send() { # <queue's name>
     add=()
     if [ $((EPOCHSECONDS - sent)) -ge "$SECOND_AFTER" ]; then add+=("waited $EPOCHSECONDS"); fi
     add+=("claim $builder $id $EPOCHSECONDS")
-    if write_queue "${kept[@]}" "${add[@]}"; then break; fi
+    if write_queue "${kept[@]}" "${add[@]}"; then reserved=yes; break; fi
     sleep "0.$((RANDOM % 5 + 1))"
   done
+  if [ -z "$reserved" ]; then refuse "cannot reserve a builder; nothing was dispatched; retry this call"; fi
   if [ "$builder" != 1 ]; then affinity+="/$builder"; fi
   # Also if the claim couldn't be written: the builder writes it when the call starts.
   forward=("--queue=$queue" "--claim=$builder $id")
