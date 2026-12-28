@@ -31,11 +31,15 @@
             fi
             exec "$chrome" --no-sandbox "$@"
           '';
-          # Tests use these to leave a process group and to lock a file. The rest of
-          # util-linux would collide with coreutils and procps (kill, uptime).
-          fromUtilLinux = pkgs.runCommand "linux-dev-util-linux" { } ''
+          # Single programs of packages that would collide with others here: util-linux with
+          # coreutils and procps (kill, uptime), and glibc and binutils bring much that no
+          # job needs. Tests use setsid to leave a process group and flock to lock a file.
+          singlePrograms = pkgs.runCommand "linux-dev-single-programs" { } ''
             mkdir -p $out/bin
             ln -s ${pkgs.lib.getBin pkgs.util-linux}/bin/{setsid,flock} $out/bin/
+            ln -s ${pkgs.lib.getBin pkgs.openssh}/bin/ssh-keygen $out/bin/
+            ln -s ${pkgs.lib.getBin pkgs.glibc}/bin/ldd $out/bin/
+            ln -s ${pkgs.lib.getBin pkgs.binutils-unwrapped}/bin/strings $out/bin/
           '';
           programs = [
             pkgs.bash
@@ -55,8 +59,10 @@
             pkgs.postgresql_17
             pkgs.procps
             pkgs.which
-            fromUtilLinux
+            singlePrograms
             pkgs.gzip
+            pkgs.zip
+            pkgs.unzip
             pkgs.gnutar
             pyEnv
             pkgs.uv
