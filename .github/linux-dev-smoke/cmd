@@ -34,22 +34,43 @@ uv pip install -q --python /tmp/venv/bin/python numpy==2.4.0
 /tmp/venv/bin/python -c 'import numpy; print("numpy says", int(numpy.dot([6], [7])))'
 ffmpeg -v error -f lavfi -i sine=duration=1 /tmp/tone.mp3
 echo "ffmpeg wrote $(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 /tmp/tone.mp3)"
-# Playwright's own Chromium: started by Playwright, by a program with an environment of its
-# own, and with a window.
+# The image's Chromium, for the Playwright version of nixpkgs: started by Playwright, by a
+# program with an environment of its own, and with a window. Nothing can be downloaded.
 mkdir /tmp/web && cd /tmp/web
 npm install --silent --no-save playwright@1.65.2 > /dev/null
-npx playwright install chromium > /dev/null
+export PLAYWRIGHT_DOWNLOAD_HOST=http://127.0.0.1:9
+npx playwright install chromium
 cat > page.mjs <<'JS'
 import {chromium} from 'playwright';
 const headless = process.argv[2] === 'headless';
-const browser = await chromium.launch({headless});
+const executablePath = process.argv[3];
+const start = Date.now();
+const browser = await chromium.launch({headless, executablePath});
+console.log('launched in', Date.now() - start, 'ms');
 const page = await browser.newPage();
 await page.setContent('<p id=a>6</p>');
 console.log(headless ? 'headless' : 'window', 'browser says', await page.evaluate(() => document.querySelector('#a').textContent * 7));
 await browser.close();
+// A browser with an environment of its own finds the same fonts.
+const widths = [];
+for (const env of [undefined, {HOME: '/tmp/web', DISPLAY: process.env.DISPLAY}]) {
+  const other = await chromium.launch({headless, executablePath, env});
+  const text = await other.newPage();
+  await text.setContent('<span style="font: 100px sans-serif">Hello</span>');
+  widths.push(await text.evaluate(() => document.querySelector('span').getBoundingClientRect().width));
+  await other.close();
+}
+if (widths[0] !== widths[1]) throw new Error(`fonts differ: ${widths}`);
 JS
 node page.mjs headless
 xvfb-run -a node page.mjs window
+node page.mjs headless "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
 env -i PATH="$PATH" HOME=/tmp/web "$CHROMIUM_PATH" --headless --user-data-dir=/tmp/profile --dump-dom 'data:text/html,<p>own browser says 42' 2> /tmp/chromium.log || { status=$?; tail -n 30 /tmp/chromium.log >&2; exit "$status"; }
+# Another version of Playwright downloads its own build, which runs too.
+unset PLAYWRIGHT_DOWNLOAD_HOST
+mkdir /tmp/other && cp page.mjs /tmp/other/ && cd /tmp/other
+npm install --silent --no-save playwright@1.61.1 > /dev/null
+npx playwright install chromium > /dev/null
+node page.mjs headless | sed 's/^headless/downloaded/'
 cd - > /dev/null
 echo changed > file
