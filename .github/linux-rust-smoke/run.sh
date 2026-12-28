@@ -156,6 +156,57 @@ name_of tool/same tool/Cargo.lock=same
 name_of no-lockfile
 name_of no-lockfile a/b/c/Cargo.lock=deep .cache/Cargo.lock=hidden
 
+# A root that isn't a layer: <refused, or the builder's name> <text in the refusal> <layer
+# or lock file=crate, or another file>...
+root_of() {
+  local expected="$1" text="$2" path dir="session/$((++roots))"
+  shift 2
+  mkdir -p "src/$dir/docs" "$dir/args"
+  for path in "$@"; do
+    mkdir -p "$(dirname "src/$dir/${path%=*}")"
+    case "$path" in
+      *=layer) printf 'tree %s\nauthor a\n' "$(printf %s "$path" | sha1sum | cut -c 1-40)" > "src/$dir/${path%=*}" ;;
+      *=*) sed "s/smoke/${path#*=}/" src/one/Cargo.lock > "src/$dir/${path%=*}" ;;
+      *) echo text > "src/$dir/$path" ;;
+    esac
+  done
+  printf %s "$dir" > "$dir/args/root"
+  printf 'cargo test' > "$dir/args/cmd"
+  cp cas/args/builder "$dir/args/"
+  chmod -R a+rwX "$dir" "src/$dir"
+  CAS="$dir" LAZY=1 in_image "$image" bash worker.sh
+  if [ "$expected" != refused ]; then
+    [ ! -e "$dir/out" ]
+    grep -qx -- "--affinity=$expected/build/0123456789ab" "$dir/request"
+    return
+  fi
+  cat "$dir/out/stdout"
+  [ -e "$dir/out/failed" ]
+  # No tree to save, and no builder is asked.
+  [ ! -e "$dir/out/root" ]
+  [ ! -e "$dir/request" ]
+  grep -qF -- "$text" "$dir/out/stdout"
+}
+roots=0
+# `.`, `sources` and `sources/<repo>`, also with a lock file that names a crate at once.
+root_of refused '(sources/beta/00-base, sources/beta/01-parity, sources/cogora/00-base)' notes.txt \
+  sources/beta/00-base=layer sources/beta/00-base.source.json sources/beta/01-parity=layer sources/cogora/00-base=layer
+root_of refused '(beta/00-base)' beta/00-base=layer beta/01-parity.pr.md Cargo.lock=top
+root_of refused '(00-base, 01-a b)' 00-base=layer '01-a b=layer' 00-base.source.json
+root_of refused '(1, 2, 3, 4, 5 and 2 more)' 1=layer 2=layer 3=layer 4=layer 5=layer 6=layer 7=layer
+# A folder inside a layer, and a session without layers, work as before.
+root_of crate '' Cargo.lock=crate src/lib.rs 'src/a b.rs' src/bin/deep/main.rs
+root_of no-lockfile '' README.md sources/notes/plan.md
+# A layer that is a repository with submodules isn't searched.
+mkdir -p src/submodules/vendor submodules/args
+echo "tree $(printf x | sha1sum | cut -c 1-40)" > src/submodules/vendor/lib
+printf submodules > submodules/args/root
+cp cas/args/builder cas/args/cmd submodules/args/
+chmod -R a+rwX src/submodules submodules
+CAS=submodules LAZY=1 in_image "$image" bash worker.sh
+[ ! -e submodules/out ]
+grep -qx -- '--affinity=no-lockfile/build/0123456789ab' submodules/request
+
 # The queue for each of these commands: <build or check> <command>.
 lane_of() {
   local dir="lanes/$((++lanes))"

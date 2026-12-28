@@ -237,6 +237,46 @@ fi
 caos resolve "$(caos hash /cas/args/root)" "" /cas/tree
 if [ "$(caos kind /cas/tree)" != tree ]; then refuse "root must be a source-tree layer (sources/<repo>/<layer>)"; fi
 caos get /cas/tree
+export LC_ALL=C
+shopt -s nullglob
+
+# An imported layer inside the tree is there only as a file with its raw commit, and
+# builder.py would save it as that file: the layer would be gone from the session. So a
+# root above layers is refused: `.`, `sources` or `sources/<repo>`, which have them one to
+# three levels down. A layer itself is a commit and isn't searched.
+if [ "$(caos kind /cas/args/root)" != commit ]; then
+  found=/tmp/linux-rust-layers
+  : > "$found"
+  folders=(/cas/tree)
+  for depth in 1 2 3; do
+    files=()
+    below=()
+    for folder in "${folders[@]}"; do
+      for path in "$folder"/*; do
+        if [ -L "$path" ]; then continue; fi
+        if [ -d "$path" ]; then below+=("$path"); else files+=("$path"); fi
+      done
+    done
+    if [ "${#files[@]}" != 0 ]; then
+      # shellcheck disable=SC2016
+      printf '%s\0' "${files[@]}" | xargs -0 -n 32 -P 16 bash -euc '
+        for path; do
+          kind="$(caos kind "$path")"
+          if [ "$kind" = commit ]; then printf "%s\n" "${path#/cas/tree/}"; fi
+        done' _ >> "$found"
+    fi
+    if [ "$depth" = 3 ] || [ "${#below[@]}" = 0 ]; then break; fi
+    folders=("${below[@]}")
+    printf '%s\0' "${folders[@]}" | xargs -0 -n 1 -P 16 caos get
+  done
+  mapfile -t layers < <(sort "$found")
+  if [ "${#layers[@]}" != 0 ]; then
+    more=
+    if [ "${#layers[@]}" -gt 5 ]; then more=" and $((${#layers[@]} - 5)) more"; fi
+    names="$(printf ', %s' "${layers[@]:0:5}")"
+    refuse "root contains imported layers (${names#, }$more), and saving the result would turn them into plain files. Nothing was run or changed. Name one layer as root: sources/<repo>/<layer>. If the command needs files of another repository too, copy them into a scratch layer with caos-std/copy first"
+  fi
+fi
 
 # A call isn't told which repository its tree is from, so the name is that of the first
 # own crate in Cargo.lock: a package without a `source` line. It stays the same while
@@ -261,8 +301,6 @@ crate_in() {
 # every folder must be fetched before its files show. A name found in a folder has the folder's path in
 # front, so that common crate names in two repositories stay apart.
 repo=no-lockfile
-export LC_ALL=C
-shopt -s nullglob
 folders=(/cas/tree)
 for depth in 0 1 2; do
   for folder in "${folders[@]}"; do
