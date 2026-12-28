@@ -32,6 +32,23 @@ uv pip install -q --python /tmp/venv/bin/python ruff==0.8.4 nodejs-wheel-binarie
 # Compiled parts of a PyPI package in the image's own Python.
 uv pip install -q --python /tmp/venv/bin/python numpy==2.4.0
 /tmp/venv/bin/python -c 'import numpy; print("numpy says", int(numpy.dot([6], [7])))'
+# Blender as a Python module, without a display: build a mesh and export it.
+uv venv -q --python 3.11 /tmp/blender
+uv pip install -q --python /tmp/blender/bin/python bpy==4.5.3
+cat > /tmp/blender/export.py <<'PY'
+import bmesh, bpy, mathutils
+bpy.ops.wm.read_factory_settings(use_empty=True)
+shape = bmesh.new()
+bmesh.ops.create_cube(shape, size=2, matrix=mathutils.Matrix.Translation((0, 0, 1)))
+mesh = bpy.data.meshes.new("cube")
+shape.to_mesh(mesh)
+shape.free()
+bpy.context.collection.objects.link(bpy.data.objects.new("cube", mesh))
+bpy.ops.export_scene.gltf(filepath="/tmp/blender/cube.glb")
+with open("/tmp/blender/cube.glb", "rb") as glb:
+    print("blender wrote", glb.read(4).decode())
+PY
+/tmp/blender/bin/python /tmp/blender/export.py
 ffmpeg -v error -f lavfi -i sine=duration=1 /tmp/tone.mp3
 echo "ffmpeg wrote $(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 /tmp/tone.mp3)"
 # The image's Chromium, for the Playwright version of nixpkgs: started by Playwright, by a
