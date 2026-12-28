@@ -78,8 +78,9 @@ printf 2 > jobs/4/timeout
 # What a command prints before it leaves a program running arrives, and a
 # write-protected build folder is no obstacle. Lost pins come back.
 job 5 one 'mkdir -p .build/a; touch .build/a/b; chmod 555 .build/a; sed -i "s/, {\"identity\": \"two\"}//" Package.resolved; ! grep two Package.resolved; echo printed; sleep 60 &'
-# `swift build`, `test` and `run` get --jobs, unless the command names a number.
-job 6 one 'for a in "build --version" "test -j 3" "run --jobs=3" "package --version"; do timeout 60 bash -x "$(command -v swift)" $a 2>&1 | grep "^+ exec"; done'
+# `swift build`, `test` and `run` get --jobs, unless the command names a number. In `run`,
+# what follows the program's name is the program's.
+job 6 one 'for a in "build --version" "test -j 3" "run --jobs=3" "package --version" "run App --jobs 3" "run --jobs 3 App" "run -c release App -j1" "test --jobs=2"; do timeout 60 bash -x "$(command -v swift)" $a 2>&1 | grep "^+ exec"; done'
 # What isn't a loss stays: another pin or hash, a link, a folder in the file's place.
 job 7 linked 'sed -i s/two/three/ Package.resolved'
 job 8 linked 'sed -i "s/\"a\"/\"b\"/" Package.resolved'
@@ -226,6 +227,10 @@ diff - <(grep '^+ exec' cas/done/6/stdout) <<'END'
 + exec /usr/bin/swift test -j 3
 + exec /usr/bin/swift run --jobs=3
 + exec /usr/bin/swift package --version
++ exec /usr/bin/swift run --jobs 8 App --jobs 3
++ exec /usr/bin/swift run --jobs 3 App
++ exec /usr/bin/swift run --jobs 8 -c release App -j1
++ exec /usr/bin/swift test --jobs=2
 END
 grep -q three cas/new-tree-7/Package.resolved
 [ -L cas/new-tree-7/linked/Package.resolved ]
