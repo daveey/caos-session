@@ -47,3 +47,4 @@ jobs:
           docker load -i "$RUNNER_TEMP/image/image.tar.gz"
       - name: Run the tool in it
         run: .github/$TOOL-smoke/run.sh $TOOL:latest
+# Throwaway line: starts the checks on the merged state 16a670e. Never merged.
