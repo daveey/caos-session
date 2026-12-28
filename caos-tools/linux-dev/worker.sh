@@ -1,253 +1,138 @@
 #!/usr/bin/env bash
+# caos-tools/linux-dev: sends the call to one of four slots, or to a container of its own.
+#
+# A slot is a resident builder (builder.py): its container stays after a call, with the
+# download caches of uv, npm and Playwright in it, and the server hands it every later
+# call that has the same `affinity`, one at a time. All repositories share the four slots.
+# A call goes only to a free slot, so it never waits behind another call: when all four
+# are busy, it goes without `affinity`, to a container that ends with it. It runs on
+# std/bash, which has no sed, awk or git.
 set -euo pipefail
 
-CAOS_CAS_DIR="${CAOS_CAS_DIR:-/cas}"
-TMP_BASE="${TMPDIR:-/tmp}"
-RES="$TMP_BASE/caos-linux-dev-result"
-rm -rf "$RES"
-mkdir -p "$RES"
-
-# Seconds since the last call, for the timing line: a slow call says where its
-# time went (reading the tree, the command itself, or writing the result).
-now_ms() { local ns; ns="$(date +%s%N)"; printf '%s' "$((ns / 1000000))"; }
-LAP_MS="$(now_ms)"
-lap() {
-  local now ms
-  now="$(now_ms)"
-  ms=$((now - LAP_MS))
-  LAP_MS="$now"
-  printf -v "$1" '%d.%ds' "$((ms / 1000))" "$((ms % 1000 / 100))"
-}
+SLOTS=4
+# Where the slots' calls are: a ref whose commit message has these lines:
+#   claim <slot> <id> <time>       sent there, not started
+#   runs <slot> <id> <last sign>   renewed every minute
+#   ended <slot> <time>            its last call
+# worker.sh writes the first, builder.py the others. They only choose the slot: a wrong
+# or missing line costs time, and never runs two calls in one checkout.
+CLAIM_STALE=1800 # a claim whose call was perhaps cancelled
+SIGN_STALE=180   # a builder that died in a call
 
 refuse() {
-  printf '%s\n' "$1" > "$RES/stdout"
-  printf 'refused\n' > "$RES/failed"
-  caos put "$RES" "$CAOS_CAS_DIR/out"
+  local res=/tmp/linux-dev-refused
+  mkdir -p "$res"
+  printf '%s\n' "$1" > "$res/stdout"
+  printf 'refused\n' > "$res/failed"
+  caos put "$res" /cas/out
   exit 0
 }
 
-if [ ! -e "$CAOS_CAS_DIR/args/root" ]; then
+ask() { timeout 10 caos "$@"; }
+
+read_queue() { # sets lines and head; fails if the server doesn't answer
+  local at="/cas/queue-$((++reads))" code=0 object
+  lines=()
+  head=absent
+  ask ref-get "$queue" "$at" || code=$?
+  if [ "$code" = 2 ]; then return 0; fi
+  if [ "$code" != 0 ]; then return 1; fi
+  head="$(ask hash "$at")" || return 1
+  object="$(ask cat-object "$head")" || return 1
+  mapfile -t lines < <(grep -E '^(claim|runs|ended) ' <<< "$object")
+}
+
+write_queue() { # <line>...; fails if another call was faster
+  local empty=/tmp/linux-dev-empty commit=/tmp/linux-dev-commit tree new
+  : > "$empty"
+  tree="$(ask put-object tree "$empty")" || return 1
+  {
+    printf 'tree %s\n' "$tree"
+    printf '%s linux-dev <linux-dev@caos> '"$EPOCHSECONDS"' +0000\n' author committer
+    printf '\nlinux-dev queue\n\n'
+    printf '%s\n' "$@"
+  } > "$commit"
+  new="$(ask put-object commit "$commit")" || return 1
+  ask ref-set "$queue" "--new=$new" "--expected=$head"
+}
+
+# Sets slot to the free one that worked last, whose container and caches are the most
+# likely to be there still, or to nothing if all are busy. Sets kept to the lines that
+# still count.
+choose() {
+  local line kind which id time now=$EPOCHSECONDS other
+  local busy=() ended=()
+  kept=()
+  for line in "${lines[@]}"; do
+    read -r kind which id time <<< "$line"
+    if [ "$kind" = ended ]; then
+      ended[which]=$id
+    elif [ "$kind" = claim ] && [ $((now - time)) -lt "$CLAIM_STALE" ]; then
+      busy[which]=yes
+    elif [ "$kind" = runs ] && [ $((now - time)) -lt "$SIGN_STALE" ]; then
+      busy[which]=yes
+    else
+      continue
+    fi
+    kept+=("$line")
+  done
+  slot=
+  for ((other = 1; other <= SLOTS; other++)); do
+    if [ -n "${busy[other]:-}" ]; then continue; fi
+    if [ -z "$slot" ] || [ "${ended[other]:-0}" -gt "${ended[slot]:-0}" ]; then slot=$other; fi
+  done
+}
+
+if [ ! -e /cas/args/root ] && [ ! -L /cas/args/root ]; then
   refuse "caos-tools/linux-dev requires a 'root' argument naming an imported source-tree layer (e.g. sources/<repo>/01-<name>)"
 fi
-
-KIND="$(caos kind "$CAOS_CAS_DIR/args/root" 2>/dev/null || true)"
-if [ "$KIND" != "commit" ]; then
-  refuse "root must name an imported source-tree commit layer (e.g. sources/<repo>/01-<name>), got kind '$KIND'"
+kind="$(caos kind /cas/args/root 2>/dev/null || true)"
+if [ "$kind" != commit ]; then
+  refuse "root must name an imported source-tree commit layer (e.g. sources/<repo>/01-<name>), got kind '$kind'"
 fi
-
-if [ ! -e "$CAOS_CAS_DIR/args/cmd" ]; then
-  refuse "missing required 'cmd' argument"
-fi
-caos get "$CAOS_CAS_DIR/args/cmd"
-CMD="$(cat "$CAOS_CAS_DIR/args/cmd")"
-
-# Longer calls ask for it, so that a hanging command frees its place soon.
-TIMEOUT=300
-if [ -e "$CAOS_CAS_DIR/args/timeout" ]; then
-  caos get "$CAOS_CAS_DIR/args/timeout"
-  TIMEOUT="$(cat "$CAOS_CAS_DIR/args/timeout")"
-  if ! [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$TIMEOUT" -gt 1500 ]; then
-    refuse "timeout must be a whole number of seconds from 1 to 1500 (got '$TIMEOUT')"
+if [ ! -e /cas/args/cmd ]; then refuse "missing required 'cmd' argument"; fi
+if [ -e /cas/args/timeout ]; then
+  caos get /cas/args/timeout
+  limit="$(cat /cas/args/timeout)"
+  if ! [[ "$limit" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$limit" -gt 1500 ]; then
+    refuse "timeout must be a whole number of seconds from 1 to 1500 (got '$limit')"
   fi
 fi
 
-# Many calls share a machine, and the engine sets no limit. Test runners start one
-# worker per processor, so the command gets only this many. That stops accidental
-# load, not a command that wants more. Node's os.cpus() and Python's os.cpu_count()
-# still count all of the machine's.
-MAX_CPUS=8
-
-ROOT_HASH="$(caos hash "$CAOS_CAS_DIR/args/root")"
-caos resolve "$ROOT_HASH" "" "$CAOS_CAS_DIR/resolved-root"
-if [ "$(caos kind "$CAOS_CAS_DIR/resolved-root")" != "tree" ]; then
-  refuse "resolved root is not a directory tree"
-fi
-caos get -r "$CAOS_CAS_DIR/resolved-root"
-lap T_FETCH
-
-WORK="$TMP_BASE/caos-linux-dev-work"
-rm -rf "$WORK"
-cp -RP "$CAOS_CAS_DIR/resolved-root" "$WORK"
-chmod -R u+w "$WORK"
-
-WORK_REAL="$(cd "$WORK" && pwd -P)"
-RUN_CWD="$WORK_REAL"
-if [ -e "$CAOS_CAS_DIR/args/cwd" ]; then
-  caos get "$CAOS_CAS_DIR/args/cwd"
-  REL_CWD="$(cat "$CAOS_CAS_DIR/args/cwd")"
-  case "$REL_CWD" in
-    /*|*..*|"" )
-      if [ -n "$REL_CWD" ]; then
-        refuse "cwd must be a relative path inside root (got '$REL_CWD')"
-      fi
-      ;;
-    *)
-      if [ ! -d "$WORK_REAL/$REL_CWD" ]; then
-        refuse "cwd '$REL_CWD' does not exist inside root"
-      fi
-      RUN_CWD="$(cd "$WORK_REAL/$REL_CWD" && pwd -P)"
-      case "$RUN_CWD" in
-        "$WORK_REAL"|"$WORK_REAL"/*) ;;
-        *) refuse "cwd '$REL_CWD' escapes root" ;;
-      esac
-      ;;
-  esac
-fi
-
-lap T_COPY
-OUT_FILE="$TMP_BASE/caos-linux-dev.stdout"
-ERR_FILE="$TMP_BASE/caos-linux-dev.stderr"
-RC_FILE="$TMP_BASE/caos-linux-dev.rc"
-
-python3 - "$RUN_CWD" "$CMD" "$OUT_FILE" "$ERR_FILE" "$RC_FILE" "$TIMEOUT" "$MAX_CPUS" <<'PY'
-import os, random, signal, subprocess, sys, threading, time
-
-run_cwd, cmd, out_path, err_path, rc_path = sys.argv[1:6]
-limit = int(sys.argv[6])
-max_cpus = int(sys.argv[7])
-MAX_BYTES = 100_000
-out_buf = bytearray()
-err_buf = bytearray()
-
-def drain(stream, sink):
-    try:
-        while True:
-            chunk = stream.read(16384)
-            if not chunk:
-                break
-            sink.extend(chunk)
-            if len(sink) > MAX_BYTES * 2:
-                del sink[:-MAX_BYTES]
-    finally:
-        try:
-            stream.close()
-        except OSError:
-            pass
-
-def busy_times():
-    """Processor -> the time that it has worked so far, for all containers of the machine."""
-    times = {}
-    with open("/proc/stat") as f:
-        for line in f:
-            name, *fields = line.split()
-            if name.startswith("cpu") and name[3:].isdigit():
-                # user, nice, system, irq, softirq, steal: all but idle and iowait.
-                times[int(name[3:])] = sum(int(fields[i]) for i in (0, 1, 2, 5, 6, 7))
-    return times
-
-def limit_cpus():
-    """Keep to the `max_cpus` least busy processors. The command inherits it."""
-    allowed = os.sched_getaffinity(0)
-    if len(allowed) <= max_cpus:
-        return
-    before = busy_times()
-    time.sleep(0.2)
-    after = busy_times()
-    # In steps of a quarter of the time (5 ticks of 10 ms), and random among equals:
-    # calls that start together would otherwise follow the same small differences.
-    order = sorted(
-        allowed, key=lambda cpu: ((after.get(cpu, 0) - before.get(cpu, 0)) // 5, random.random())
-    )
-    os.sched_setaffinity(0, order[:max_cpus])
-
-try:
-    limit_cpus()
-except (OSError, ValueError, IndexError) as error:
-    # Better a call without the limit than none.
-    err_buf.extend(f"[caos-tools/linux-dev: no processor limit: {error}]\n".encode())
-
-proc = subprocess.Popen(
-    ["/bin/bash", "-c", cmd],
-    cwd=run_cwd,
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    start_new_session=True,
-)
-t_out = threading.Thread(target=drain, args=(proc.stdout, out_buf), daemon=True)
-t_err = threading.Thread(target=drain, args=(proc.stderr, err_buf), daemon=True)
-t_out.start()
-t_err.start()
-
-timed_out = False
-try:
-    rc = proc.wait(timeout=limit)
-except subprocess.TimeoutExpired:
-    timed_out = True
-    rc = 124
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        pass
-    proc.wait()
-
-t_out.join(timeout=2.0)
-t_err.join(timeout=2.0)
-if timed_out:
-    err_buf.extend(
-        f"\n[caos-tools/linux-dev: command timed out after {limit}s; "
-        "`timeout` allows up to 1500]\n".encode()
-    )
-
-with open(out_path, "wb") as f:
-    f.write(bytes(out_buf[-MAX_BYTES:]))
-with open(err_path, "wb") as f:
-    f.write(bytes(err_buf[-MAX_BYTES:]))
-with open(rc_path, "w") as f:
-    f.write(str(rc))
-PY
-
-RC="$(cat "$RC_FILE")"
-lap T_COMMAND
-
-# Strip .git and newly created .gitignore-matched build outputs (.venv/,
-# node_modules/, __pycache__/, .pytest_cache/, .ruff_cache/) that did not exist
-# in the input commit tree so `caos put` stays sub-second and clean.
-rm -rf "$WORK/.git"
-if command -v git >/dev/null 2>&1; then
-  CLEAN_GIT="$TMP_BASE/caos-clean.git"
-  rm -rf "$CLEAN_GIT"
-  if git --git-dir="$CLEAN_GIT" init -q 2>/dev/null; then
-    python3 - "$CLEAN_GIT" "$WORK" "$CAOS_CAS_DIR/resolved-root" <<'PY' || true
-import os, shutil, subprocess, sys
-git_dir, work, orig = sys.argv[1], sys.argv[2], sys.argv[3]
-out = subprocess.check_output(
-    ["git", f"--git-dir={git_dir}", f"--work-tree={work}", "ls-files", "--others", "-i", "--exclude-standard", "--directory", "-z"],
-)
-for raw in out.split(b"\0"):
-    if not raw:
-        continue
-    rel = raw.decode("utf-8", "surrogateescape").rstrip("/")
-    if not rel or ".." in rel.split("/"):
-        continue
-    orig_path = os.path.join(orig, rel)
-    work_path = os.path.join(work, rel)
-    if os.path.lexists(orig_path) or not os.path.lexists(work_path):
-        continue
-    if os.path.isdir(work_path) and not os.path.islink(work_path):
-        shutil.rmtree(work_path, ignore_errors=True)
-    else:
-        try:
-            os.unlink(work_path)
-        except OSError:
-            pass
-PY
+# The builder's hash is part of the names, so that a new version of this tool gets slots of
+# its own instead of those that still run the old builder.py.
+version="$(caos hash /cas/args/builder)"
+queue="refs/caos/linux-dev/${version:0:12}"
+id="$EPOCHSECONDS-$RANDOM$RANDOM$RANDOM"
+reads=0
+chosen=
+for _ in 1 2 3 4 5 6 7 8; do
+  # Without an answer about the queue the call gets a container of its own.
+  if ! read_queue; then break; fi
+  # A claim that was written although its answer got lost.
+  for line in "${lines[@]}"; do
+    read -r word which name _ <<< "$line"
+    if [ "$word" = claim ] && [ "$name" = "$id" ]; then
+      chosen=$which
+      break 2
+    fi
+  done
+  choose
+  if [ -z "$slot" ]; then break; fi
+  if write_queue "${kept[@]}" "claim $slot $id $EPOCHSECONDS"; then
+    chosen=$slot
+    break
   fi
-  rm -rf "$CLEAN_GIT"
+  sleep "0.$((RANDOM % 5 + 1))"
+done
+
+forward=()
+if [ -n "$chosen" ]; then
+  forward=("--affinity=linux-dev/${version:0:12}/$chosen" "--queue=$queue" "--claim=$chosen $id")
 fi
-
-lap T_CLEAN
-caos put "$WORK" "$CAOS_CAS_DIR/newtree"
-lap T_SAVE
-
-{
-  printf 'exit: %s\nstdout:\n' "$RC"
-  cat "$OUT_FILE"
-  printf '\nstderr:\n'
-  cat "$ERR_FILE"
-  printf '\ntiming: fetch %s, copy %s, command %s, clean %s, save %s\n' \
-    "$T_FETCH" "$T_COPY" "$T_COMMAND" "$T_CLEAN" "$T_SAVE"
-} > "$RES/stdout"
-
-ln -s "$CAOS_CAS_DIR/newtree" "$RES/root"
-caos put "$RES" "$CAOS_CAS_DIR/out"
+for arg in cwd timeout request-id; do
+  if [ -e "/cas/args/$arg" ]; then forward+=("--$arg:@=/cas/args/$arg"); fi
+done
+request="$(caos prepare-request --base:@=/cas/args/builder \
+  --root:@=/cas/args/root --cmd:@=/cas/args/cmd "${forward[@]}")"
+caos run-request-then "$request"
