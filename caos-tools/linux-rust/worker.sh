@@ -19,6 +19,10 @@
 # A third builder is for bursts only: it opens when both others are busy and two calls of
 # the queue, this one included, waited SECOND_AFTER seconds or more in the last WARM
 # seconds. Once open and free, it takes calls as a warm second builder does.
+# When all eligible builders are busy, calls wait on the shared queue ref, not
+# in a selected resident's mailbox. Completion lets each retry for any free
+# builder; compare-and-swap reserves it before dispatch. Queue API errors are
+# explicit refusals instead of an unreserved dispatch to the first builder.
 set -euo pipefail
 sent=$EPOCHSECONDS
 SECOND_AFTER=60
