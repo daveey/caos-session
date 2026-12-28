@@ -36,6 +36,7 @@ ffmpeg -v error -f lavfi -i sine=duration=1 /tmp/tone.mp3
 echo "ffmpeg wrote $(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 /tmp/tone.mp3)"
 # The image's Chromium, for the Playwright version of nixpkgs: started by Playwright, by a
 # program with an environment of its own, and with a window. Nothing can be downloaded.
+ORIG_DIR="$PWD"
 mkdir /tmp/web && cd /tmp/web
 npm install --silent --no-save playwright@1.65.2 > /dev/null
 export PLAYWRIGHT_DOWNLOAD_HOST=http://127.0.0.1:9
@@ -72,5 +73,5 @@ mkdir /tmp/other && cp page.mjs /tmp/other/ && cd /tmp/other
 npm install --silent --no-save playwright@1.61.1 > /dev/null
 npx playwright install chromium > /dev/null
 node page.mjs headless | sed 's/^headless/downloaded/'
-cd - > /dev/null
+cd "$ORIG_DIR"
 echo changed > file
