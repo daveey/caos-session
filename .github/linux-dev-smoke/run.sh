@@ -39,6 +39,7 @@ grep -q '^ffmpeg wrote mp3$' <<< "$out"
 grep -q '^headless browser says 42$' <<< "$out"
 grep -q '^window browser says 42$' <<< "$out"
 grep -q 'own browser says 42' <<< "$out"
+grep -q '^downloaded browser says 42$' <<< "$out"
 grep -Eq '^timing: fetch [0-9.]+s, copy [0-9.]+s, command [0-9.]+s, clean [0-9.]+s, save [0-9.]+s$' <<< "$out"
 [ "$(cat "$work/first/newtree/file")" = changed ]
 

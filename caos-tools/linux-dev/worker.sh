@@ -95,6 +95,18 @@ if [ -e "$CAOS_CAS_DIR/args/cwd" ]; then
 fi
 
 lap T_COPY
+
+# The image's browsers, where Playwright looks. Each gets a directory of its own with
+# the marker of a finished download, so `playwright install` leaves it alone, and the
+# directory around them stays writable for other versions.
+if [ -n "${LINUX_DEV_BROWSERS:-}" ]; then
+  for browser in "$LINUX_DEV_BROWSERS"/*; do
+    seeded="$PLAYWRIGHT_BROWSERS_PATH/${browser##*/}"
+    mkdir -p "$seeded"
+    ln -sfn "$browser"/* "$seeded/"
+    touch "$seeded/INSTALLATION_COMPLETE"
+  done
+fi
 OUT_FILE="$TMP_BASE/caos-linux-dev.stdout"
 ERR_FILE="$TMP_BASE/caos-linux-dev.stderr"
 RC_FILE="$TMP_BASE/caos-linux-dev.rc"

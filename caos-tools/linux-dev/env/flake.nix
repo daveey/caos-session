@@ -20,16 +20,24 @@
             ps.httpx
             ps.pydantic
           ]);
+          # The Chromium, headless shell and video encoder of nixpkgs' Playwright. worker.sh
+          # puts them where Playwright looks, so that version downloads nothing.
+          # nixpkgs' Chromium starts with a font configuration without fonts, unless
+          # FONTCONFIG_FILE is set. Tests start browsers with an environment of their own, so
+          # the image's configuration is built in instead.
+          playwright = pkgs.callPackage "${pkgs.path}/pkgs/development/web/playwright/driver.nix" {
+            makeFontsConf = _: "/etc/fonts/fonts.conf";
+          };
+          browsers = playwright.playwright-core.selectBrowsers {
+            withFirefox = false;
+            withWebkit = false;
+          };
           # Chromium's own sandbox needs user namespaces, which a job doesn't have. Playwright
           # starts it without; this is for programs that start it themselves.
           chromiumNoSandbox = pkgs.writeShellScriptBin "chromium-no-sandbox" ''
-            browsers="''${PLAYWRIGHT_BROWSERS_PATH:-/tmp/.cache/ms-playwright}"
-            chrome="$(printf '%s\n' "$browsers"/chromium-*/chrome-linux*/chrome | sort -V | tail -n 1)"
-            if [ ! -x "$chrome" ]; then
-              echo "chromium-no-sandbox: no Chromium in $browsers: run \`npx playwright install chromium\` first" >&2
-              exit 127
-            fi
-            exec "$chrome" --no-sandbox "$@"
+            for chrome in ${browsers}/chromium-*/chrome-linux*/chrome; do
+              exec "$chrome" --no-sandbox "$@"
+            done
           '';
           # Single programs of packages that would collide with others here: util-linux with
           # coreutils and procps (kill, uptime), and glibc and binutils bring much that no
@@ -72,8 +80,8 @@
             pkgs.xvfb-run
             chromiumNoSandbox
           ];
-          # What Playwright's own Chromium loads. The browser itself isn't here: each
-          # version of Playwright wants its own build and downloads it.
+          # What a Chromium that Playwright downloads loads: other versions of Playwright
+          # want their own build.
           browserLibraries = [
             pkgs.alsa-lib
             pkgs.at-spi2-core
@@ -144,6 +152,12 @@
           # Linux loader (ruff in a .venv, Playwright's node). nix-ld stands there and
           # starts them with the libraries below; programs from nixpkgs don't use it.
           loader = pkgs.stdenv.cc.bintools.dynamicLinker;
+          chromeDirectory =
+            {
+              x86_64-linux = "chrome-linux64";
+              aarch64-linux = "chrome-linux-arm64";
+            }.${system};
+          chromiumRevision = playwright.playwright-core.browsersJSON.chromium.revision;
           usualLoader = {
             x86_64-linux = "/lib64/ld-linux-x86-64.so.2";
             aarch64-linux = "/lib/ld-linux-aarch64.so.1";
@@ -178,6 +192,18 @@
           ++ programs;
           config = {
             Env = [
+              # What worker.sh links into PLAYWRIGHT_BROWSERS_PATH, which stays writable
+              # for the builds of other versions.
+              "LINUX_DEV_BROWSERS=${browsers}"
+              "PLAYWRIGHT_BROWSERS_PATH=/tmp/.cache/ms-playwright"
+              # Installing an npm or PyPI package downloads no browser.
+              "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
+              # Installing another version's browser keeps the linked ones.
+              "PLAYWRIGHT_SKIP_BROWSER_GC=1"
+              # For `executablePath`; Playwright doesn't read it by itself.
+              "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=${browsers}/chromium-${chromiumRevision}/${chromeDirectory}/chrome"
+              # xvfb-run otherwise sets a configuration of its own, without our fonts.
+              "FONTCONFIG_FILE=/etc/fonts/fonts.conf"
               "PATH=/bin"
               "HOME=/tmp"
               "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
