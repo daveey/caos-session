@@ -146,15 +146,10 @@ choose() {
   elif [ "${count[2]}" != 0 ] && [ "${count[3]}" = 0 ] && [ "$waits" -ge 2 ]; then
     builder=3
   elif [ -n "$late" ]; then
-    # All are busy: the shortest queue, or the one whose first call has run longer.
-    builder=1
-    for other in 2 3; do
-      if [ "${count[other]}" != 0 ] && [ -z "${stuck[other]}" ] &&
-        { [ "${count[other]}" -lt "${count[builder]}" ] ||
-          { [ "${count[other]}" = "${count[builder]}" ] && [ "${first[other]}" -lt "${first[builder]}" ]; }; }; then
-        builder=$other
-      fi
-    done
+    # Do not commit a call to a busy owner's mailbox: it cannot move when another
+    # builder becomes free. Keep waiting on the shared ref instead, and choose
+    # again on completion (or after a minute if a notification was lost).
+    patience=$((now - sent + SECOND_AFTER))
   fi
 }
 
