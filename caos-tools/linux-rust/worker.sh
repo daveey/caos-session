@@ -167,10 +167,10 @@ send() { # <queue's name>
   reads=0
   builder=1
   for _ in 1 2 3 4 5 6 7 8; do
-    if ! read_queue; then builder=1; break; fi
+    if ! read_queue; then refuse "cannot read the builder queue; nothing was dispatched; retry this call"; fi
     # A claim that was written although its answer got lost.
     for line in "${lines[@]}"; do
-      if [[ "$line" = "claim $builder $id "* ]]; then break 2; fi
+      if [[ "$line" = "claim $builder $id "* ]]; then reserved=yes; break 2; fi
     done
     choose
     if [ -z "$builder" ]; then
