@@ -80,8 +80,8 @@ write_queue() { # <line>...; fails if another call was faster
 # Sets builder to 1, 2 or 3, or to nothing if the call should wait until `patience` seconds
 # after it was sent. Sets kept to the lines that still count.
 choose() {
-  local line kind which id time sign state now=$EPOCHSECONDS late='' waits=0 other
-  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) runs=("" "" "" "") stuck=("" "" "" "")
+  local line kind which id time sign state now=$EPOCHSECONDS late='' waits=0
+  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) runs=("" "" "" "")
   kept=()
   for line in "${lines[@]}"; do
     read -r kind which id time sign state <<< "$line"
