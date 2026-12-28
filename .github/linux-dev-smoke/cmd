@@ -36,7 +36,8 @@ uv pip install -q --python /tmp/venv/bin/python numpy==2.4.0
 uv venv -q --python 3.11 /tmp/blender
 uv pip install -q --python /tmp/blender/bin/python bpy==4.5.3
 cat > /tmp/blender/export.py <<'PY'
-import bmesh, bpy, mathutils
+import bpy  # first: it adds bmesh and mathutils
+import bmesh, mathutils
 bpy.ops.wm.read_factory_settings(use_empty=True)
 shape = bmesh.new()
 bmesh.ops.create_cube(shape, size=2, matrix=mathutils.Matrix.Translation((0, 0, 1)))
