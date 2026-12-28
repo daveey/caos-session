@@ -3,7 +3,15 @@
 # the tree that a call's root names; /cas/done/<n> gets its result.
 set -euo pipefail
 case "$1" in
-  kind) case "$2" in */root) echo commit ;; *) echo tree ;; esac ;;
+  kind)
+    # In /src a folder below session/ is a plain one, and a file `tree <hash>` in it a layer.
+    tree="$(cat /cas/args/root)"
+    case "$2" in
+      /cas/args/root) if [[ "$tree" = session/* ]]; then echo tree; else echo commit; fi ;;
+      *)
+        if [ -d "$2" ]; then echo tree; exit; fi
+        if grep -qE '^tree [0-9a-f]{40}$' "/src/$tree/${2#/cas/tree/}"; then echo commit; else echo blob; fi ;;
+    esac ;;
   hash) if [ -d "$2" ]; then echo args-oid; else cat "$2"; fi ;;
   get)
     # Only a call of worker.sh fetches its tree piece by piece.
