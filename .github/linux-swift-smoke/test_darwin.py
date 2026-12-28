@@ -101,7 +101,7 @@ class DarwinTests(unittest.TestCase):
             (root / "partial").touch()
             stale = self.top / ".darwin-sdk.staging-killed"
             stale.mkdir()
-            darwin.install(source, swift, root, cache)
+            darwin.install(source, swift, root, cache, builtins=self.top / "no-builtins")
             self.assertFalse(stale.exists())
             self.assertFalse((root / "partial").exists())
             bundle = root / "darwin-arm64.artifactbundle"
@@ -119,10 +119,50 @@ class DarwinTests(unittest.TestCase):
             stamp = (root / ".ready").stat().st_mtime_ns
             (cache / "retained").touch()
             # The warm call cannot even see the archive; it must not download anything.
-            darwin.install(self.top / "absent", swift, root, cache)
+            darwin.install(self.top / "absent", swift, root, cache, builtins=self.top / "no-builtins")
             self.assertEqual(stamp, (root / ".ready").stat().st_mtime_ns)
             self.assertTrue((cache / "retained").exists())
             self.assertEqual((self.top / "fetches").read_text().splitlines(), ["fetched"])
+
+    def test_clang_rt_builtins(self):
+        source, swift = self.fixture()
+        builtins = self.top / "builtins"
+        builtins.mkdir()
+        (builtins / "os_version_check.c").write_text("int __isPlatformVersionAtLeast(void) { return 1; }\n")
+        clang_res = self.top / "clang-res"
+        (clang_res / "include").mkdir(parents=True)
+        (clang_res / "lib/linux").mkdir(parents=True)
+        (clang_res / "lib/darwin").mkdir(parents=True)
+        clang_log = self.top / "clang.log"
+        ar_log = self.top / "ar.log"
+        self.script("clang", f"""
+if [ "$1" = "-print-resource-dir" ]; then
+  echo "{clang_res}"
+  exit 0
+fi
+printf '%s\\n' "$*" > "{clang_log}"
+out=
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+  shift
+done
+printf 'obj' > "$out"
+""")
+        self.script("clang++", "exit 0")
+        self.script("llvm-ar", f'printf "%s\\n" "$*" > "{ar_log}"; touch "$2"')
+        root, cache = self.top / "darwin-sdk-rt", self.top / "darwin-module-cache-rt"
+        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "FETCH_LOG": str(self.top / "fetches-rt")}
+        with patch.dict(os.environ, env):
+            darwin.install(source, swift, root, cache, builtins=builtins)
+        self.assertTrue((root / "clang-rt/include").is_dir())
+        self.assertTrue((root / "clang-rt/lib/linux").is_dir())
+        self.assertTrue((root / "clang-rt/lib/darwin/libclang_rt.osx.a").is_file())
+        self.assertIn("-target arm64-apple-macosx11.0", clang_log.read_text())
+        self.assertIn("libclang_rt.osx.a", ar_log.read_text())
+        toolset = json.loads((root / "darwin-arm64.artifactbundle/toolset.json").read_text())
+        self.assertIn(str(root / "clang-rt"), toolset["swiftCompiler"]["extraCLIOptions"])
+        self.assertIn(str(root / "clang-rt"), toolset["cCompiler"]["extraCLIOptions"])
+        self.assertIn(str(root / "clang-rt"), toolset["cxxCompiler"]["extraCLIOptions"])
 
     def test_cleanup_preserves_sdk_not_swiftpm_settings(self):
         for name in ["darwin-sdk", "darwin-module-cache", ".swiftpm"]:

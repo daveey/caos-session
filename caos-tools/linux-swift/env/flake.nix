@@ -64,6 +64,9 @@
         esac
         END
         chmod 755 $out/bin/llvm-libtool-darwin
+        mkdir -p $out/share/darwin-builtins
+        cp ${pkgs.llvmPackages.compiler-rt.src}/compiler-rt/lib/builtins/os_version_check.c \
+          $out/share/darwin-builtins/os_version_check.c
         install -m 755 ${./worker} $out/worker
       '';
     in
