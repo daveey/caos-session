@@ -121,7 +121,9 @@
           # tests start servers and browsers with an environment of their own.
           loaderLibraries = pkgs.buildEnv {
             name = "linux-dev-loader-libraries";
-            paths = map pkgs.lib.getLib ([ pkgs.stdenv.cc.cc pkgs.zlib ] ++ browserLibraries);
+            paths = map pkgs.lib.getLib (
+              [ pkgs.stdenv.cc.cc pkgs.zlib ] ++ browserLibraries ++ blenderLibraries
+            );
             pathsToLink = [ "/lib" ];
             ignoreCollisions = true;
           };
