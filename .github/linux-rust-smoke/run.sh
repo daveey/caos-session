@@ -331,7 +331,7 @@ builder_of 3 60 "${busy[@]}" 'waited 100s'
 builder_of 3 0 "${busy[@]}" 'waited 100s' 'waited 800s'
 builder_of wait 0 "${busy[@]}" 'waited 100s'
 builder_of wait 60 "${busy[@]}" 'waited 901s'
-builder_of wait 100 'runs 1 a 200s 10s cold' 'runs 2 b 90s 10s cold' 'waited 120s'
+builder_of 3 100 'runs 1 a 200s 10s cold' 'runs 2 b 90s 10s cold' 'waited 120s'
 builder_of wait 100 'runs 1 a 200s 10s cold' 'waited 100s' 'waited 200s' # the second is free
 # Open and free, it is like a warm second builder, for 15 idle minutes.
 builder_of 3 0 "${busy[@]}" 'ended 3 800s'
