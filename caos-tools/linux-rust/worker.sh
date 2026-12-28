@@ -104,12 +104,8 @@ choose() {
     if [ -z "${runs[which]}" ]; then
       # A builder starts its next call within seconds, so this one was cancelled.
       if [ "${ended[which]}" -ge "$time" ] && [ $((now - ended[which])) -ge 30 ]; then continue; fi
-      # It finds no place, or was cancelled before. At the first builder others may queue
-      # behind it, as they always did. The others are no way out then.
-      if [ "${ended[which]}" -lt "$time" ] && [ $((now - time)) -ge 120 ]; then
-        if [ "$which" = 1 ]; then continue; fi
-        stuck[which]=yes
-      fi
+      # An unstarted claim may still be waiting for capacity. Keep it reserved
+      # until CALL_STALE rather than sending more calls to that same owner.
     fi
     if [ "${count[which]}" = 0 ]; then first[which]=$time; fi
     count[which]=$((count[which] + 1))
