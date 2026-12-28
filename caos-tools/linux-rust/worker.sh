@@ -185,8 +185,7 @@ send() { # <queue's name>
         caos ref-then "$queue" "--expected=$head" "--timeout=$left" "--then:hash=$again" --catch; then
         exit 0
       fi
-      builder=1
-      break
+      refuse "cannot wait for the builder queue; nothing was dispatched; retry this call"
     fi
     add=()
     if [ $((EPOCHSECONDS - sent)) -ge "$SECOND_AFTER" ]; then add+=("waited $EPOCHSECONDS"); fi
