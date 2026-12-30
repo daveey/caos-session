@@ -111,11 +111,19 @@
             pkgs.pango
             pkgs.systemdLibs
           ];
+          # What Blender as a Python module (PyPI `bpy`) loads besides the browser libraries,
+          # also without a display.
+          blenderLibraries = [
+            pkgs.libice
+            pkgs.libsm
+          ];
           # nix-ld's libraries, where it looks when NIX_LD and NIX_LD_LIBRARY_PATH aren't set:
           # tests start servers and browsers with an environment of their own.
           loaderLibraries = pkgs.buildEnv {
             name = "linux-dev-loader-libraries";
-            paths = map pkgs.lib.getLib ([ pkgs.stdenv.cc.cc pkgs.zlib ] ++ browserLibraries);
+            paths = map pkgs.lib.getLib (
+              [ pkgs.stdenv.cc.cc pkgs.zlib ] ++ browserLibraries ++ blenderLibraries
+            );
             pathsToLink = [ "/lib" ];
             ignoreCollisions = true;
           };
