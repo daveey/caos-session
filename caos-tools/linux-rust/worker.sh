@@ -19,6 +19,10 @@
 # A third builder is for bursts only: it opens when both others are busy and two calls of
 # the queue, this one included, waited SECOND_AFTER seconds or more in the last WARM
 # seconds. Once open and free, it takes calls as a warm second builder does.
+# When all eligible builders are busy, calls wait on the shared queue ref, not
+# in a selected resident's mailbox. Completion lets each retry for any free
+# builder; compare-and-swap reserves it before dispatch. Queue API errors are
+# explicit refusals instead of an unreserved dispatch to the first builder.
 set -euo pipefail
 sent=$EPOCHSECONDS
 SECOND_AFTER=60
@@ -80,8 +84,8 @@ write_queue() { # <line>...; fails if another call was faster
 # Sets builder to 1, 2 or 3, or to nothing if the call should wait until `patience` seconds
 # after it was sent. Sets kept to the lines that still count.
 choose() {
-  local line kind which id time sign state now=$EPOCHSECONDS late='' waits=0 other
-  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) runs=("" "" "" "") stuck=("" "" "" "")
+  local line kind which id time sign state now=$EPOCHSECONDS late='' waits=0
+  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) runs=("" "" "" "")
   kept=()
   for line in "${lines[@]}"; do
     read -r kind which id time sign state <<< "$line"
@@ -104,12 +108,8 @@ choose() {
     if [ -z "${runs[which]}" ]; then
       # A builder starts its next call within seconds, so this one was cancelled.
       if [ "${ended[which]}" -ge "$time" ] && [ $((now - ended[which])) -ge 30 ]; then continue; fi
-      # It finds no place, or was cancelled before. At the first builder others may queue
-      # behind it, as they always did. The others are no way out then.
-      if [ "${ended[which]}" -lt "$time" ] && [ $((now - time)) -ge 120 ]; then
-        if [ "$which" = 1 ]; then continue; fi
-        stuck[which]=yes
-      fi
+      # An unstarted claim may still be waiting for capacity. Keep it reserved
+      # until CALL_STALE rather than sending more calls to that same owner.
     fi
     if [ "${count[which]}" = 0 ]; then first[which]=$time; fi
     count[which]=$((count[which] + 1))
@@ -146,22 +146,17 @@ choose() {
   elif [ "${count[2]}" != 0 ] && [ "${count[3]}" = 0 ] && [ "$waits" -ge 2 ]; then
     builder=3
   elif [ -n "$late" ]; then
-    # All are busy: the shortest queue, or the one whose first call has run longer.
-    builder=1
-    for other in 2 3; do
-      if [ "${count[other]}" != 0 ] && [ -z "${stuck[other]}" ] &&
-        { [ "${count[other]}" -lt "${count[builder]}" ] ||
-          { [ "${count[other]}" = "${count[builder]}" ] && [ "${first[other]}" -lt "${first[builder]}" ]; }; }; then
-        builder=$other
-      fi
-    done
+    # Do not commit a call to a busy owner's mailbox: it cannot move when another
+    # builder becomes free. Keep waiting on the shared ref instead, and choose
+    # again on completion (or after a minute if a notification was lost).
+    patience=$((now - sent + SECOND_AFTER))
   fi
 }
 
-# Sends the call to a builder, or waits. Without an answer about the queue the call goes
-# to the first builder, as if there were no other.
+# Sends the call only after reserving a free builder, or waits without holding
+# a resident checkout. A broken queue must not silently funnel calls into builder 1.
 send() { # <queue's name>
-  local version affinity request forward=() arg id left again line add
+  local version affinity request forward=() arg id left again line add reserved=''
   # The builder's hash is part of the name, so that a new version of this tool starts a
   # builder of its own instead of going to one that still runs the old builder.py.
   version="$(caos hash /cas/args/builder)"
@@ -172,10 +167,10 @@ send() { # <queue's name>
   reads=0
   builder=1
   for _ in 1 2 3 4 5 6 7 8; do
-    if ! read_queue; then builder=1; break; fi
+    if ! read_queue; then refuse "cannot read the builder queue; nothing was dispatched; retry this call"; fi
     # A claim that was written although its answer got lost.
     for line in "${lines[@]}"; do
-      if [[ "$line" = "claim $builder $id "* ]]; then break 2; fi
+      if [[ "$line" = "claim $builder $id "* ]]; then reserved=yes; break 2; fi
     done
     choose
     if [ -z "$builder" ]; then
@@ -190,17 +185,17 @@ send() { # <queue's name>
         caos ref-then "$queue" "--expected=$head" "--timeout=$left" "--then:hash=$again" --catch; then
         exit 0
       fi
-      builder=1
-      break
+      refuse "cannot wait for the builder queue; nothing was dispatched; retry this call"
     fi
     add=()
     if [ $((EPOCHSECONDS - sent)) -ge "$SECOND_AFTER" ]; then add+=("waited $EPOCHSECONDS"); fi
     add+=("claim $builder $id $EPOCHSECONDS")
-    if write_queue "${kept[@]}" "${add[@]}"; then break; fi
+    if write_queue "${kept[@]}" "${add[@]}"; then reserved=yes; break; fi
     sleep "0.$((RANDOM % 5 + 1))"
   done
+  if [ -z "$reserved" ]; then refuse "cannot reserve a builder; nothing was dispatched; retry this call"; fi
   if [ "$builder" != 1 ]; then affinity+="/$builder"; fi
-  # Also if the claim couldn't be written: the builder writes it when the call starts.
+  # The reservation is committed before dispatch; other callers can wait for it.
   forward=("--queue=$queue" "--claim=$builder $id")
   for arg in cwd timeout request-id; do
     if [ -e "/cas/args/$arg" ]; then forward+=("--$arg:@=/cas/args/$arg"); fi

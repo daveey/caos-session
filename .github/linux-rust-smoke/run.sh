@@ -4,6 +4,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 tool="$here/../../caos-tools/linux-rust"
+python3 -m unittest discover -s "$here" -p queue_test.py -v
 work="$(mktemp -d)"
 cd "$work"
 mkdir -p cas src/one/src src/two/src jobs
@@ -319,17 +320,17 @@ builder_of 2 30 'runs 1 a 10s 10s cold' # a second short call before this one
 builder_of wait 60 'runs 1 a 70s 10s cold' 'runs 2 b 65s 5s cold'
 # Both are busy, and no other call has waited long: no third.
 builder_of wait 0 'runs 1 a 10s 10s warm' 'runs 2 b 10s 10s warm'
-builder_of 1 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm'
-builder_of 2 60 'runs 2 b 90s 30s warm' 'runs 1 a 80s 20s warm'
-builder_of 2 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm' 'claim 1 c 70s'
+builder_of wait 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm'
+builder_of wait 60 'runs 2 b 90s 30s warm' 'runs 1 a 80s 20s warm'
+builder_of wait 60 'runs 2 b 80s 20s warm' 'runs 1 a 90s 30s warm' 'claim 1 c 70s'
 # The second one finds no place on the machines: no other call goes there.
-builder_of 1 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s'
+builder_of wait 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s'
 # The third: when both are busy and two calls waited, this one included.
 busy=('runs 1 a 90s 30s warm' 'runs 2 b 80s 20s warm')
 builder_of 3 60 "${busy[@]}" 'waited 100s'
 builder_of 3 0 "${busy[@]}" 'waited 100s' 'waited 800s'
 builder_of wait 0 "${busy[@]}" 'waited 100s'
-builder_of 1 60 "${busy[@]}" 'waited 901s'
+builder_of wait 60 "${busy[@]}" 'waited 901s'
 builder_of 3 100 'runs 1 a 200s 10s cold' 'runs 2 b 90s 10s cold' 'waited 120s'
 builder_of wait 100 'runs 1 a 200s 10s cold' 'waited 100s' 'waited 200s' # the second is free
 # Open and free, it is like a warm second builder, for 15 idle minutes.
@@ -340,17 +341,18 @@ builder_of 3 60 'runs 1 a 70s 10s warm' 'ended 2 1000s' 'ended 3 50s' # not the 
 builder_of 3 0 'ended 1 200s' 'ended 2 300s' 'ended 3 100s'
 builder_of 1 0 'ended 1 2000s' 'ended 3 1000s'
 # Busy, it takes its share.
-builder_of 3 60 "${busy[@]}" 'claim 1 c 70s' 'claim 2 d 70s' 'runs 3 e 30s 5s cold'
+builder_of wait 60 "${busy[@]}" 'claim 1 c 70s' 'claim 2 d 70s' 'runs 3 e 30s 5s cold'
 # A third or a second one that finds no place holds back only itself.
-builder_of 2 60 "${busy[@]}" 'claim 1 c 70s' 'claim 3 d 130s'
-builder_of 3 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s' 'runs 3 e 80s 5s warm'
+builder_of wait 60 "${busy[@]}" 'claim 1 c 70s' 'claim 3 d 130s'
+builder_of wait 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s' 'runs 3 e 80s 5s warm'
 builder_of 3 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s' 'waited 100s'
 # Cancelled before its turn, and a builder that died in its call.
 builder_of 1 0 'ended 1 40s' 'claim 1 old 200s'
 builder_of 1 0 'runs 1 old 400s 181s warm'
 builder_of 1 0 'ended 2 40s' 'claim 2 old 200s' 'runs 1 old 400s 181s cold' 'ended 1 30s'
 RACE=1 builder_of 2 60 'runs 1 a 70s 10s warm'
-NO_REFS=1 builder_of 1 0 'runs 1 a 70s 10s warm'
+# A missing ref API refuses explicitly instead of queueing everything on builder 1.
+# Covered without Docker in queue_test.py.
 
 in_image "$1" bash worker.sh
 grep -qEx -- '--sent=[0-9]{10}' cas/request
