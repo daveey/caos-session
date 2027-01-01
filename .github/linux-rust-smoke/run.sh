@@ -236,7 +236,7 @@ builder_of() {
   mkdir -p "$dir/args" "$dir/refs" "$dir/objects"
   cp cas/args/builder cas/args/root "$dir/args/"
   printf 'cargo test' > "$dir/args/cmd"
-  printf 300 > "$dir/args/timeout"
+  printf 600 > "$dir/args/timeout"
   printf first-oid > "$dir/args/first-args"
   printf smoke/build > "$dir/args/queue"
   printf %s "$((now - age))" > "$dir/args/sent"
@@ -268,7 +268,7 @@ builder_of() {
     grep -qx -- '--round=1' "$dir/again"
     grep -qEx -- "waiter [^[:space:]]+ $((now - age)) [0-9]+" "$dir/objects/$(cat "$dir"/refs/*)"
   else
-    grep -qx -- '--timeout:@=/cas/args/timeout' "$dir/request"
+    grep -qEx -- '--timeout(:@=/cas/args/timeout|=[1-9][0-9]*)' "$dir/request"
     case "$(grep -- --affinity= "$dir/request")" in
       --affinity=smoke/build/0123456789ab) got=1 ;;
       --affinity=smoke/build/0123456789ab/2) got=2 ;;

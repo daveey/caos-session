@@ -57,6 +57,19 @@ SIGN_STALE=180   # a builder that died in a call
 WAITER_REFRESH=120
 WAITER_STALE=300
 WAITER_GRACE=15
+DEFAULT_TIMEOUT=1500
+MAX_WAIT=900
+
+read_timeout() {
+  limit=$DEFAULT_TIMEOUT
+  if [ -e /cas/args/timeout ]; then
+    caos get /cas/args/timeout
+    limit="$(cat /cas/args/timeout)"
+    if ! [[ "$limit" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$limit" -gt 1500 ]; then
+      refuse "timeout must be a whole number of seconds from 1 to 1500 (got '$limit')"
+    fi
+  fi
+}
 
 ask() { timeout 10 caos "$@"; }
 
@@ -239,6 +252,13 @@ choose() {
 # a resident checkout. A broken queue must not silently funnel calls into builder 1.
 send() { # <queue's name>
   local version affinity request forward=() arg id left again line add reserved=''
+  local limit="${limit:-$DEFAULT_TIMEOUT}" wait_budget wait_deadline call_deadline remaining wait_left
+  local deadline_msg=''
+  if ! [[ "$limit" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$limit" -gt 1500 ]; then limit=$DEFAULT_TIMEOUT; fi
+  wait_budget=$limit
+  if [ "$wait_budget" -gt "$MAX_WAIT" ]; then wait_budget=$MAX_WAIT; fi
+  wait_deadline=$((sent + wait_budget))
+  call_deadline=$((sent + limit))
   # The builder's hash is part of the name, so that a new version of this tool starts a
   # builder of its own instead of going to one that still runs the old builder.py.
   version="$(caos hash /cas/args/builder)"
@@ -260,13 +280,39 @@ send() { # <queue's name>
     done
     choose
     if [ -z "$builder" ]; then
-      if [ -z "$my_seen" ] || [ $((EPOCHSECONDS - my_seen)) -ge "$WAITER_REFRESH" ]; then
+      if [ "$EPOCHSECONDS" -ge "$wait_deadline" ]; then
+        if [ -n "$my_seen" ]; then
+          if ! write_queue "${kept[@]}"; then
+            sleep "0.$((RANDOM % 5 + 1))"
+            continue
+          fi
+        fi
+        deadline_msg="all builders for $1 are busy; waited $((EPOCHSECONDS - sent))s without a free builder (timeout ${limit}s); nothing ran; retry later"
+        break
+      fi
+      if [ $((wait_deadline - EPOCHSECONDS)) -gt 1 ] &&
+        { [ -z "$my_seen" ] || [ $((EPOCHSECONDS - my_seen)) -ge "$WAITER_REFRESH" ]; }; then
         if ! write_queue "${kept[@]}" "waiter $id $sent $EPOCHSECONDS"; then
           sleep "0.$((RANDOM % 5 + 1))"
           continue
         fi
         my_seen=$EPOCHSECONDS
+        if [ "$EPOCHSECONDS" -ge "$wait_deadline" ]; then
+          continue
+        fi
       fi
+      break
+    fi
+    remaining=$((call_deadline - EPOCHSECONDS))
+    if [ "$remaining" -lt 1 ]; then
+      if [ -n "$my_seen" ]; then
+        if ! write_queue "${kept[@]}"; then
+          sleep "0.$((RANDOM % 5 + 1))"
+          continue
+        fi
+      fi
+      builder=
+      deadline_msg="call timed out before starting ($((EPOCHSECONDS - sent))s elapsed, timeout ${limit}s); nothing ran; retry later"
       break
     fi
     add=()
@@ -275,10 +321,16 @@ send() { # <queue's name>
     if write_queue "${kept[@]}" "${add[@]}"; then reserved=yes; break; fi
     sleep "0.$((RANDOM % 5 + 1))"
   done
+  if [ -n "$deadline_msg" ]; then refuse "$deadline_msg"; fi
   if [ -z "$builder" ]; then
+    if [ "$EPOCHSECONDS" -ge "$wait_deadline" ]; then
+      refuse "all builders for $1 are busy; waited $((EPOCHSECONDS - sent))s without a free builder (timeout ${limit}s); nothing ran; retry later"
+    fi
     left=$((sent + patience - EPOCHSECONDS))
     if [ "$patience" -gt 0 ] && [ "$left" -gt "$patience" ]; then left=$patience; fi
     if [ "$left" -gt "$WAITER_REFRESH" ]; then left=$WAITER_REFRESH; fi
+    wait_left=$((wait_deadline - EPOCHSECONDS))
+    if [ "$left" -gt "$wait_left" ]; then left=$wait_left; fi
     if [ "$left" -lt 1 ]; then left=1; fi
     # The first run's own arguments every time, so that they don't pile up. The round
     # makes each run's arguments new: the server takes equal ones for a loop.
@@ -294,9 +346,19 @@ send() { # <queue's name>
   if [ "$builder" != 1 ]; then affinity+="/$builder"; fi
   # The reservation is committed before dispatch; other callers can wait for it.
   forward=("--queue=$queue" "--claim=$builder $id")
-  for arg in cwd timeout request-id; do
+  for arg in cwd request-id; do
     if [ -e "/cas/args/$arg" ]; then forward+=("--$arg:@=/cas/args/$arg"); fi
   done
+  remaining=$((call_deadline - EPOCHSECONDS))
+  if [ "$remaining" -gt "$limit" ]; then remaining=$limit; fi
+  if [ "$remaining" -lt 1 ]; then remaining=1; fi
+  if [ -e /cas/args/timeout ] || [ "$remaining" -lt "$limit" ]; then
+    if [ "$remaining" -eq "$limit" ] && [ -e /cas/args/timeout ]; then
+      forward+=("--timeout:@=/cas/args/timeout")
+    else
+      forward+=("--timeout=$remaining")
+    fi
+  fi
   request="$(caos prepare-request --base:@=/cas/args/builder "--affinity=$affinity" \
     "--sent=$sent" --root:@=/cas/args/root --cmd:@=/cas/args/cmd "${forward[@]}")"
   caos run-request-then "$request"
@@ -306,6 +368,7 @@ send() { # <queue's name>
 round=0
 if [ -e /cas/args/first-args ]; then
   for arg in first-args queue sent round; do caos get "/cas/args/$arg"; done
+  read_timeout
   first_args="$(cat /cas/args/first-args)"
   sent="$(cat /cas/args/sent)"
   round="$(cat /cas/args/round)"
@@ -322,13 +385,7 @@ fi
 if [ ! -e /cas/args/cmd ]; then refuse "missing the required 'cmd' argument"; fi
 caos get /cas/args/cmd
 cmd="$(cat /cas/args/cmd)"
-if [ -e /cas/args/timeout ]; then
-  caos get /cas/args/timeout
-  limit="$(cat /cas/args/timeout)"
-  if ! [[ "$limit" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$limit" -gt 1500 ]; then
-    refuse "timeout must be a whole number of seconds from 1 to 1500 (got '$limit')"
-  fi
-fi
+read_timeout
 
 caos resolve "$(caos hash /cas/args/root)" "" /cas/tree
 if [ "$(caos kind /cas/tree)" != tree ]; then refuse "root must be a source-tree layer (sources/<repo>/<layer>)"; fi
