@@ -47,11 +47,16 @@ refuse() {
 #   claim <builder> <id> <time>                        sent there, not started
 #   runs <builder> <id> <start> <last sign> cold|warm  renewed every minute
 #   ended <builder> <time>                             its last call
+#   freed <builder> <time>                             a builder exited cleanly
 #   waited <time>                                      a call was sent after a long wait
-# worker.sh writes the first and the last, builder.py the others. They only choose the
+#   waiter <id> <sent> <seen>                          a waiting call, ordered by <sent>
+# worker.sh writes claim, waited and waiter; builder.py the others. They only choose the
 # builder: a wrong or missing line costs time, and never runs two calls in one checkout.
-CALL_STALE=1800 # a claim whose call was perhaps cancelled
-SIGN_STALE=180  # a builder that died in a call
+CALL_STALE=1800  # a claim whose call was perhaps cancelled
+SIGN_STALE=180   # a builder that died in a call
+WAITER_REFRESH=120
+WAITER_STALE=300
+WAITER_GRACE=15
 
 ask() { timeout 10 caos "$@"; }
 
@@ -64,7 +69,7 @@ read_queue() { # sets lines and head; fails if the server doesn't answer
   if [ "$code" != 0 ]; then return 1; fi
   head="$(ask hash "$at")" || return 1
   object="$(ask cat-object "$head")" || return 1
-  mapfile -t lines < <(grep -E '^(claim|runs|ended|waited) ' <<< "$object")
+  mapfile -t lines < <(grep -E '^(claim|runs|ended|freed|waited|waiter) ' <<< "$object")
 }
 
 write_queue() { # <line>...; fails if another call was faster
@@ -78,36 +83,74 @@ write_queue() { # <line>...; fails if another call was faster
     printf '%s\n' "$@"
   } > "$commit"
   new="$(ask put-object commit "$commit")" || return 1
-  ask ref-set "$queue" "--new=$new" "--expected=$head"
+  ask ref-set "$queue" "--new=$new" "--expected=$head" || return 1
+  head="$new"
 }
 
 # Sets builder to 1, 2 or 3, or to nothing if the call should wait until `patience` seconds
-# after it was sent. Sets kept to the lines that still count.
+# after it was sent. Sets kept to the lines that still count, and my_seen to this call's
+# last waiter heartbeat if any.
 choose() {
-  local line kind which id time sign state now=$EPOCHSECONDS late='' waits=0
-  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) runs=("" "" "" "")
+  local line kind which lid time sign state now=$EPOCHSECONDS late='' waits=0 last_waited=0
+  local count=(0 0 0 0) first=(0 0 0 0) ended=(0 0 0 0) freed=(0 0 0 0) expired=(0 0 0 0)
+  local runs=("" "" "" "") waiters=() waiter_sents=() waiter_seens=()
   kept=()
+  my_seen=
   for line in "${lines[@]}"; do
-    read -r kind which id time sign state <<< "$line"
+    read -r kind which lid time sign state <<< "$line"
     if [ "$kind" = ended ]; then
-      ended[which]=$id
+      ended[which]=$lid
       kept+=("$line")
-    elif [ "$kind" = runs ] && [ $((now - sign)) -lt "$SIGN_STALE" ]; then
-      runs[which]=$state
-      count[which]=1
-      first[which]=$time
-      kept+=("$line")
-    elif [ "$kind" = waited ] && [ $((now - which)) -lt "$WARM" ]; then
-      waits=$((waits + 1))
-      kept+=("$line")
+    elif [ "$kind" = freed ]; then
+      if [ $((now - lid)) -lt "$WARM" ]; then
+        if [ "$lid" -gt "${freed[which]}" ]; then freed[which]=$lid; fi
+        kept+=("$line")
+      fi
+    elif [ "$kind" = runs ]; then
+      if [ $((now - sign)) -lt "$SIGN_STALE" ]; then
+        runs[which]=$state
+        count[which]=1
+        first[which]=$time
+        kept+=("$line")
+      elif [ $((sign + SIGN_STALE)) -gt "${expired[which]}" ]; then
+        expired[which]=$((sign + SIGN_STALE))
+      fi
+    elif [ "$kind" = waited ]; then
+      if [ $((now - which)) -lt "$WARM" ]; then
+        waits=$((waits + 1))
+        if [ "$which" -gt "$last_waited" ]; then last_waited=$which; fi
+        kept+=("$line")
+      fi
+    elif [ "$kind" = waiter ]; then
+      if [ $((now - time)) -lt "$WAITER_STALE" ]; then
+        if [ "$which" = "${id:-}" ]; then
+          my_seen=$time
+        else
+          waiters+=("$which")
+          waiter_sents+=("$lid")
+          waiter_seens+=("$time")
+          kept+=("$line")
+        fi
+      fi
     fi
   done
   for line in "${lines[@]}"; do
-    read -r kind which id time <<< "$line"
-    if [ "$kind" != claim ] || [ $((now - time)) -ge "$CALL_STALE" ]; then continue; fi
+    read -r kind which lid time <<< "$line"
+    if [ "$kind" != claim ]; then continue; fi
+    if [ $((now - time)) -ge "$CALL_STALE" ]; then
+      if [ $((time + CALL_STALE)) -gt "${expired[which]}" ]; then
+        expired[which]=$((time + CALL_STALE))
+      fi
+      continue
+    fi
     if [ -z "${runs[which]}" ]; then
       # A builder starts its next call within seconds, so this one was cancelled.
-      if [ "${ended[which]}" -ge "$time" ] && [ $((now - ended[which])) -ge 30 ]; then continue; fi
+      if [ "${ended[which]}" -ge "$time" ] && [ $((now - ended[which])) -ge 30 ]; then
+        if [ $((ended[which] + 30)) -gt "${expired[which]}" ]; then
+          expired[which]=$((ended[which] + 30))
+        fi
+        continue
+      fi
       # An unstarted claim may still be waiting for capacity. Keep it reserved
       # until CALL_STALE rather than sending more calls to that same owner.
     fi
@@ -151,6 +194,45 @@ choose() {
     # again on completion (or after a minute if a notification was lost).
     patience=$((now - sent + SECOND_AFTER))
   fi
+
+  if [ -n "$builder" ] && [ "${#waiters[@]}" -gt 0 ]; then
+    local i older=0 head_sent=0 head_seen=0
+    for i in "${!waiters[@]}"; do
+      if [ "$head_sent" = 0 ] || [ "${waiter_sents[i]}" -lt "$head_sent" ]; then
+        head_sent=${waiter_sents[i]}
+        head_seen=${waiter_seens[i]}
+      fi
+      if [ "${waiter_sents[i]}" -lt "$sent" ] ||
+        { [ "${waiter_sents[i]}" -eq "$sent" ] && [[ "${waiters[i]}" < "${id:-}" ]]; }; then
+        older=$((older + 1))
+      fi
+    done
+    if [ "$older" -gt 0 ]; then
+      local free_since=${ended[builder]}
+      if [ "${freed[builder]}" -gt "$free_since" ]; then free_since=${freed[builder]}; fi
+      if [ "${expired[builder]}" -gt "$free_since" ]; then free_since=${expired[builder]}; fi
+      if [ "$free_since" = 0 ]; then
+        if [ "$builder" = 1 ]; then
+          free_since=${head_seen:-$head_sent}
+        elif [ "$builder" = 2 ]; then
+          local head_patience=$SECOND_AFTER
+          if [ "${runs[1]}" = cold ] || { [ -z "${runs[1]}" ] && [ $((first[1] - ended[1])) -ge "$WARM" ]; }; then
+            head_patience=$COLD_AFTER
+            if [ "${count[2]}" = 0 ] && [ $((head_sent - first[1])) -lt "$YOUNG" ]; then head_patience=$YOUNG_AFTER; fi
+          fi
+          free_since=$((head_sent + head_patience))
+        else
+          free_since=$((head_sent + SECOND_AFTER))
+          if [ "$last_waited" -gt "$free_since" ]; then free_since=$last_waited; fi
+        fi
+      fi
+      local yield_until=$((free_since + older * WAITER_GRACE))
+      if [ "$now" -lt "$yield_until" ]; then
+        builder=
+        patience=$((yield_until - sent))
+      fi
+    fi
+  fi
 }
 
 # Sends the call only after reserving a free builder, or waits without holding
@@ -163,29 +245,29 @@ send() { # <queue's name>
   affinity="$1/${version:0:12}"
   queue="$(printf %s "$affinity" | sha1sum)"
   queue="refs/caos/linux-rust/${queue%% *}"
-  id="$sent-$RANDOM$RANDOM$RANDOM"
+  id="${call_id:-$sent-$RANDOM$RANDOM$RANDOM}"
   reads=0
   builder=1
-  for _ in 1 2 3 4 5 6 7 8; do
+  for _ in {1..16}; do
     if ! read_queue; then refuse "cannot read the builder queue; nothing was dispatched; retry this call"; fi
     # A claim that was written although its answer got lost.
     for line in "${lines[@]}"; do
-      if [[ "$line" = "claim $builder $id "* ]]; then reserved=yes; break 2; fi
+      if [[ "$line" =~ ^claim\ ([123])\ "$id"\  ]]; then
+        builder="${BASH_REMATCH[1]}"
+        reserved=yes
+        break 2
+      fi
     done
     choose
     if [ -z "$builder" ]; then
-      left=$((sent + patience - EPOCHSECONDS))
-      if [ "$left" -lt 1 ]; then left=1; fi
-      if [ "$left" -gt "$patience" ]; then left=$patience; fi
-      # The first run's own arguments every time, so that they don't pile up. The round
-      # makes each run's arguments new: the server takes equal ones for a loop.
-      first_args="${first_args:-$(caos hash /cas/args)}"
-      if again="$(caos curry "--base:hash=$first_args" "--first-args=$first_args" "--queue=$1" \
-        "--sent=$sent" "--round=$((round + 1))")" &&
-        caos ref-then "$queue" "--expected=$head" "--timeout=$left" "--then:hash=$again" --catch; then
-        exit 0
+      if [ -z "$my_seen" ] || [ $((EPOCHSECONDS - my_seen)) -ge "$WAITER_REFRESH" ]; then
+        if ! write_queue "${kept[@]}" "waiter $id $sent $EPOCHSECONDS"; then
+          sleep "0.$((RANDOM % 5 + 1))"
+          continue
+        fi
+        my_seen=$EPOCHSECONDS
       fi
-      refuse "cannot wait for the builder queue; nothing was dispatched; retry this call"
+      break
     fi
     add=()
     if [ $((EPOCHSECONDS - sent)) -ge "$SECOND_AFTER" ]; then add+=("waited $EPOCHSECONDS"); fi
@@ -193,6 +275,21 @@ send() { # <queue's name>
     if write_queue "${kept[@]}" "${add[@]}"; then reserved=yes; break; fi
     sleep "0.$((RANDOM % 5 + 1))"
   done
+  if [ -z "$builder" ]; then
+    left=$((sent + patience - EPOCHSECONDS))
+    if [ "$left" -lt 1 ]; then left=1; fi
+    if [ "$left" -gt "$patience" ]; then left=$patience; fi
+    if [ "$left" -gt "$WAITER_REFRESH" ]; then left=$WAITER_REFRESH; fi
+    # The first run's own arguments every time, so that they don't pile up. The round
+    # makes each run's arguments new: the server takes equal ones for a loop.
+    first_args="${first_args:-$(caos hash /cas/args)}"
+    if again="$(caos curry "--base:hash=$first_args" "--first-args=$first_args" "--queue=$1" \
+      "--sent=$sent" "--id=$id" "--round=$((${round:-0} + 1))")" &&
+      caos ref-then "$queue" "--expected=$head" "--timeout=$left" "--then:hash=$again" --catch; then
+      exit 0
+    fi
+    refuse "cannot wait for the builder queue; nothing was dispatched; retry this call"
+  fi
   if [ -z "$reserved" ]; then refuse "cannot reserve a builder; nothing was dispatched; retry this call"; fi
   if [ "$builder" != 1 ]; then affinity+="/$builder"; fi
   # The reservation is committed before dispatch; other callers can wait for it.
@@ -212,6 +309,10 @@ if [ -e /cas/args/first-args ]; then
   first_args="$(cat /cas/args/first-args)"
   sent="$(cat /cas/args/sent)"
   round="$(cat /cas/args/round)"
+  if [ -e /cas/args/id ]; then
+    caos get /cas/args/id
+    call_id="$(cat /cas/args/id)"
+  fi
   send "$(cat /cas/args/queue)"
 fi
 

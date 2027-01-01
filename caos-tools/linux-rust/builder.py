@@ -103,7 +103,10 @@ def update_queue(change):
         if ask("ref-get", ref, at, codes=(0, 2))[0] == 0:
             head = ask("hash", at)[1]
             text = ask("cat-object", head)[1]
-        lines = [x for x in text.splitlines() if x.startswith(("claim ", "runs ", "ended ", "waited "))]
+        lines = [
+            x for x in text.splitlines()
+            if x.startswith(("claim ", "runs ", "ended ", "freed ", "waited ", "waiter "))
+        ]
         with tempfile.TemporaryDirectory(dir=BASE) as folder:
             tree, commit = Path(folder, "tree"), Path(folder, "commit")
             tree.touch()
@@ -166,20 +169,23 @@ class Sign:
         over = range(mine[0] + 1) if mine else ()
         return [
             line for i, (line, words) in enumerate(zip(lines, split))
-            # A `waited` line has a time where the others name their builder.
-            if words[0] == "waited" or words[1] != self.builder
-            or not (words[0] == "runs" or i in over and words[0] == "claim")
+            # `waited` and `waiter` lines have no builder column.
+            if words[0] in ("waited", "waiter") or words[1] != self.builder
+            or not (words[0] in ("runs", "freed") or i in over and words[0] == "claim")
         ]
 
     def running(self, lines):
         call = f"runs {self.builder} {self.name} {self.start} {int(time.time())} {self.state}"
         return [call, *self.others(lines)]
 
-    def left(self, lines):
+    def clean(self, lines):
         return [x for x in self.others(lines) if x.split()[:2] != ["ended", self.builder]]
 
+    def left(self, lines):
+        return [*self.clean(lines), f"freed {self.builder} {int(time.time())}"]
+
     def stayed(self, lines):
-        return [*self.left(lines), f"ended {self.builder} {int(time.time())}"]
+        return [*self.clean(lines), f"ended {self.builder} {int(time.time())}"]
 
 
 def is_dir(path):

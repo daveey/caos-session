@@ -109,7 +109,7 @@ for n in 2 12; do printf %s "$queue" > "jobs/$n/queue"; printf '1 call-%s' "$n" 
 printf '; held() { caos cat-object "$(cat /cas/refs/q)"; }; until held | grep "^runs 1 call-2"; do sleep 0.1; done; held' >> jobs/2/cmd
 mkdir cas/refs cas/objects
 printf start > cas/refs/q
-printf 'commit 0\n\nwaited 9\nruns 1 dead 1 2 warm\nclaim 1 gone 5\nclaim 2 other 6\nclaim 1 call-2 7\nclaim 1 call-12 8\n' > cas/objects/start
+printf 'commit 0\n\nwaited 9\nwaiter w-1 10 20\nruns 1 dead 1 2 warm\nclaim 1 gone 5\nclaim 2 other 6\nclaim 1 call-2 7\nclaim 1 call-12 8\n' > cas/objects/start
 echo $((EPOCHSECONDS - 1000)) > jobs/1/sent
 echo $((EPOCHSECONDS + 1000)) > jobs/2/sent # a clock that is ahead
 cp -R jobs/1 cas/args
@@ -259,12 +259,14 @@ builder_of() {
   CAS="$dir" in_image "$image" bash worker.sh
   if [ -e "$dir/wait" ]; then
     got='wait'
-    grep -qx -- '--expected=before' "$dir/wait"
+    grep -qx -- "--expected=$(cat "$dir"/refs/*)" "$dir/wait"
     grep -qEx -- '--timeout=[1-9][0-9]{0,2}' "$dir/wait"
     grep -qx -- '--then:hash=again-oid' "$dir/wait"
     grep -qx -- '--base:hash=first-oid' "$dir/again"
     grep -qx -- "--sent=$((now - age))" "$dir/again"
+    grep -qEx -- '--id=[^[:space:]]+' "$dir/again"
     grep -qx -- '--round=1' "$dir/again"
+    grep -qEx -- "waiter [^[:space:]]+ $((now - age)) [0-9]+" "$dir/objects/$(cat "$dir"/refs/*)"
   else
     grep -qx -- '--timeout:@=/cas/args/timeout' "$dir/request"
     case "$(grep -- --affinity= "$dir/request")" in
@@ -350,6 +352,10 @@ builder_of 3 60 'runs 1 a 90s 30s warm' 'claim 1 c 70s' 'claim 2 b 130s' 'waited
 builder_of 1 0 'ended 1 40s' 'claim 1 old 200s'
 builder_of 1 0 'runs 1 old 400s 181s warm'
 builder_of 1 0 'ended 2 40s' 'claim 2 old 200s' 'runs 1 old 400s 181s cold' 'ended 1 30s'
+# Oldest-first waiter ordering with bounded grace window.
+builder_of wait 10 'ended 1 2s' 'waiter older 30s 5s'
+builder_of 1 10 'ended 1 20s' 'waiter older 30s 5s'
+builder_of 1 40 'ended 1 2s' 'waiter newer 10s 5s'
 RACE=1 builder_of 2 60 'runs 1 a 70s 10s warm'
 # A missing ref API refuses explicitly instead of queueing everything on builder 1.
 # Covered without Docker in queue_test.py.
@@ -421,14 +427,16 @@ lacks 2 '^claim 1 call-2|^runs 1 dead'
 says 2 '^claim 1 call-12 8$'
 says 2 '^claim 2 other 6$'
 says 2 '^waited 9$'
+says 2 '^waiter w-1 10 20$'
 lacks 2 '^claim 1 gone'
 says 2 'of this builder, warm target/, builder 1 of 3\)$'
 lacks 3 'builder 1 of 3'
-left="$(grep -E '^(claim|ended|waited)' "cas/objects/$(cat cas/refs/q)")"
+left="$(grep -E '^(claim|ended|waited|waiter)' "cas/objects/$(cat cas/refs/q)")"
 grep -qx 'claim 2 other 6' <<< "$left"
 grep -qx 'waited 9' <<< "$left"
+grep -qx 'waiter w-1 10 20' <<< "$left"
 grep -qEx 'ended 1 [0-9]{10}' <<< "$left"
-[ "$(wc -l <<< "$left")" = 3 ]
+[ "$(wc -l <<< "$left")" = 4 ]
 # Cargo's build folders are never saved, and stay for the next call. Other new files are saved.
 says 13 '^answer 42$'
 [ "$(cat cas/new-tree-13/new-file)" = new ]
