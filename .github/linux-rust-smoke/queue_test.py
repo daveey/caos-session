@@ -148,8 +148,8 @@ send synthetic/build
     def test_oldest_waiter_claims_ahead_of_newer_contenders(self):
         self.check('''
 now=$EPOCHSECONDS
-old_sent=$((now - 3000))
-mid_sent=$((now - 1200))
+old_sent=$((now - 600))
+mid_sent=$((now - 300))
 new_sent=$((now - 60))
 
 # While all 3 builders are busy, waiters register in the queue and keep their id across rounds.
@@ -320,6 +320,181 @@ send synthetic/build
 timeout_arg="$(grep '^--timeout=' /tmp/skew_wait_args)"
 timeout_val="${timeout_arg#--timeout=}"
 [ "$timeout_val" -ge 1 ]
+''')
+
+    def test_call_refuses_when_queue_wait_reaches_timeout_and_cleans_waiter(self):
+        result = shell('''
+now=$EPOCHSECONDS
+limit=60
+sent=$((now - 60))
+call_id=w-expired
+writes=()
+refuse() { echo "REFUSED $1"; exit 0; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry|ref-then|prepare-request|run-request-then) echo "UNEXPECTED $1" >&2; exit 99 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("runs 1 a $((now - 120)) $now warm"
+         "runs 2 b $((now - 100)) $now warm"
+         "runs 3 c $((now - 90)) $now warm"
+         "waiter w-expired $sent $((now - 30))"
+         "waiter w-other $((now - 20)) $((now - 10))")
+}
+write_queue() { writes+=("$*"); head=h1; }
+send synthetic/build
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REFUSED all builders for synthetic/build are busy", result.stdout)
+        self.assertIn("timeout 60s", result.stdout)
+
+        # Verify own waiter entry is removed while other waiters stay.
+        self.check('''
+now=$EPOCHSECONDS
+limit=60
+sent=$((now - 60))
+call_id=w-expired
+rm -f /tmp/expired_writes
+refuse() { echo "REFUSED $1"; exit 0; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("runs 1 a $((now - 120)) $now warm"
+         "runs 2 b $((now - 100)) $now warm"
+         "runs 3 c $((now - 90)) $now warm"
+         "waiter w-expired $sent $((now - 30))"
+         "waiter w-other $((now - 20)) $((now - 10))")
+}
+write_queue() { printf '%s\n' "$*" > /tmp/expired_writes; head=h1; }
+out="$(send synthetic/build)"
+[[ "$out" == *"REFUSED"* ]]
+written="$(cat /tmp/expired_writes)"
+[[ "$written" != *"w-expired"* ]]
+[[ "$written" == *"waiter w-other"* ]]
+''')
+
+    def test_default_timeout_caps_queue_wait_at_max_wait(self):
+        result = shell('''
+now=$EPOCHSECONDS
+sent=$((now - 900))
+call_id=w-maxwait
+refuse() { echo "REFUSED $1"; exit 0; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("runs 1 a $((now - 1200)) $now warm"
+         "runs 2 b $((now - 1100)) $now warm"
+         "runs 3 c $((now - 1000)) $now warm")
+}
+write_queue() { head=h1; }
+send synthetic/build
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REFUSED all builders for synthetic/build are busy", result.stdout)
+        self.assertIn("timeout 1500s", result.stdout)
+
+    def test_ref_then_wait_and_dispatched_timeout_respect_remaining_budget(self):
+        self.check('''
+now=$EPOCHSECONDS
+# Busy queue with 15s left in a 60s budget clamps ref-then --timeout to 15.
+limit=60
+sent=$((now - 45))
+call_id=w-clamp
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry) echo continuation ;;
+    ref-then) printf '%s\n' "$@" > /tmp/clamp_wait_args; return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("runs 1 a $((now - 120)) $now warm"
+         "runs 2 b $((now - 100)) $now warm"
+         "runs 3 c $((now - 90)) $now warm")
+}
+write_queue() { head=h1; }
+send synthetic/build
+grep -qx -- "--timeout=15" /tmp/clamp_wait_args
+''')
+
+        self.check('''
+now=$EPOCHSECONDS
+# Free builder after 120s wait on a 300s budget dispatches with remaining 180s.
+limit=300
+sent=$((now - 120))
+call_id=w-rem
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    prepare-request) printf '%s\n' "$@" > /tmp/rem_req_args; echo req-oid ;;
+    run-request-then) return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() { head=h0; lines=("ended 1 $((now - 10))"); }
+write_queue() { head=h1; }
+send synthetic/build
+grep -qx -- "--timeout=180" /tmp/rem_req_args
+''')
+
+        # Free builder after whole-call deadline already expired refuses instead of dispatching.
+        result = shell('''
+now=$EPOCHSECONDS
+limit=60
+sent=$((now - 65))
+call_id=w-toolate
+refuse() { echo "REFUSED $1"; exit 0; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    prepare-request|run-request-then) echo "UNEXPECTED $1" >&2; exit 99 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() { head=h0; lines=("ended 1 $((now - 10))"); }
+write_queue() { head=h1; }
+send synthetic/build
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REFUSED all builders for synthetic/build are busy", result.stdout)
+
+    def test_clock_skew_does_not_inflate_dispatched_timeout_above_limit(self):
+        self.check('''
+now=$EPOCHSECONDS
+limit=60
+sent=$((now + 60))
+call_id=w-skew-dispatch
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    prepare-request) printf '%s\n' "$@" > /tmp/skew_req_args; echo req-oid ;;
+    run-request-then) return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() { head=h0; lines=("ended 1 $((now - 10))"); }
+write_queue() { head=h1; }
+send synthetic/build
+grep -qx -- "--timeout=60" /tmp/skew_req_args
 ''')
 
 
