@@ -128,6 +128,8 @@ refuse() { echo "REFUSED $1"; exit 0; }
 caos() {
   case "$1" in
     hash) echo abcdef0123456789 ;;
+    put-object) echo waiter-commit ;;
+    ref-set) return 0 ;;
     curry) echo continuation ;;
     ref-then) return 1 ;;
     *) echo DISPATCH >&2; exit 99 ;;
@@ -142,6 +144,183 @@ send synthetic/build
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REFUSED cannot wait", result.stdout)
         self.assertNotIn("DISPATCH", result.stderr)
+
+    def test_oldest_waiter_claims_ahead_of_newer_contenders(self):
+        self.check('''
+now=$EPOCHSECONDS
+old_sent=$((now - 3000))
+mid_sent=$((now - 1200))
+new_sent=$((now - 60))
+
+# While all 3 builders are busy, waiters register in the queue and keep their id across rounds.
+writes=()
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry) printf '%s\n' "$@" > /tmp/curry_args; echo continuation ;;
+    ref-then) printf '%s\n' "$@" > /tmp/wait_args; return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("runs 1 a $((now - 4000)) $now warm"
+         "runs 2 b $((now - 3500)) $now warm"
+         "runs 3 c $((now - 3100)) $now warm")
+}
+write_queue() { writes+=("$*"); head=h1; }
+sent=$old_sent
+call_id=w-old
+send synthetic/build
+grep -qx -- "--id=w-old" /tmp/curry_args
+grep -qx -- "--expected=h1" /tmp/wait_args
+[[ "${writes[-1]}" == *"waiter w-old $old_sent "* ]]
+
+# When builder 2 finishes, oldest waiter claims it immediately while newer waiters yield.
+lines=("runs 1 a $((now - 4000)) $now warm"
+       "ended 2 $now"
+       "runs 3 c $((now - 3100)) $now warm"
+       "waiter w-old $old_sent $now"
+       "waiter w-mid $mid_sent $now"
+       "waiter w-new $new_sent $now")
+
+sent=$new_sent; id=w-new; choose
+[ -z "$builder" ]
+sent=$mid_sent; id=w-mid; choose
+[ -z "$builder" ]
+sent=$old_sent; id=w-old; choose
+[ "$builder" = 2 ]
+# Oldest waiter drops its own waiter line when claiming, leaving newer waiters intact.
+[[ "${kept[*]}" != *"w-old"* ]]
+[[ "${kept[*]}" == *"waiter w-mid $mid_sent"* ]]
+[[ "${kept[*]}" == *"waiter w-new $new_sent"* ]]
+
+# Next completion: middle waiter is now oldest and claims ahead of newest waiter.
+lines=("ended 1 $now"
+       "claim 2 w-old $now"
+       "runs 3 c $((now - 3100)) $now warm"
+       "waiter w-mid $mid_sent $now"
+       "waiter w-new $new_sent $now")
+sent=$new_sent; id=w-new; choose
+[ -z "$builder" ]
+sent=$mid_sent; id=w-mid; choose
+[ "$builder" = 1 ]
+''')
+
+    def test_stale_or_missed_head_waiter_falls_back_after_grace_window(self):
+        self.check('''
+now=$EPOCHSECONDS
+# Within grace window (5s < 15s), second waiter yields to head waiter.
+lines=("ended 1 $((now - 5))"
+       "waiter w-1 $((now - 2000)) $((now - 10))"
+       "waiter w-2 $((now - 1000)) $((now - 10))"
+       "waiter w-3 $((now - 500)) $((now - 10))")
+sent=$((now - 1000)); id=w-2; choose
+[ -z "$builder" ]
+
+# After 1x grace window (15s), second waiter claims while third waiter (needs 2x=30s) still yields.
+lines=("ended 1 $((now - 15))"
+       "waiter w-1 $((now - 2000)) $((now - 20))"
+       "waiter w-2 $((now - 1000)) $((now - 20))"
+       "waiter w-3 $((now - 500)) $((now - 20))")
+sent=$((now - 500)); id=w-3; choose
+[ -z "$builder" ]
+sent=$((now - 1000)); id=w-2; choose
+[ "$builder" = 1 ]
+
+# After 2x grace window (30s), third waiter can also claim if both ahead missed it.
+lines=("ended 1 $((now - 30))"
+       "waiter w-1 $((now - 2000)) $((now - 35))"
+       "waiter w-2 $((now - 1000)) $((now - 35))"
+       "waiter w-3 $((now - 500)) $((now - 35))")
+sent=$((now - 500)); id=w-3; choose
+[ "$builder" = 1 ]
+
+# Cancelled waiter whose heartbeat expired (>= WAITER_STALE) is pruned immediately.
+lines=("ended 1 $now"
+       "waiter w-dead $((now - 2000)) $((now - 301))"
+       "waiter w-live $((now - 1000)) $((now - 10))")
+sent=$((now - 1000)); id=w-live; choose
+[ "$builder" = 1 ]
+[[ "${kept[*]}" != *"w-dead"* ]]
+''')
+
+    def test_builder_exit_freed_line_enforces_grace_window_without_marking_warm(self):
+        self.check('''
+now=$EPOCHSECONDS
+# Builder 1 exited cleanly (`freed`), so it has no `ended` line (cold), yet newer waiter yields.
+lines=("freed 1 $((now - 2))"
+       "waiter w-old $((now - 2000)) $((now - 50))"
+       "waiter w-new $((now - 100)) $((now - 50))")
+sent=$((now - 100)); id=w-new; choose
+[ -z "$builder" ]
+sent=$((now - 2000)); id=w-old; choose
+[ "$builder" = 1 ]
+''')
+
+    def test_same_second_tie_break_is_total_order(self):
+        self.check('''
+now=$EPOCHSECONDS
+lines=("ended 1 $now"
+       "waiter 100-aaa $now $now"
+       "waiter 100-bbb $now $now")
+sent=$now; id=100-bbb; choose
+[ -z "$builder" ]
+sent=$now; id=100-aaa; choose
+[ "$builder" = 1 ]
+''')
+
+    def test_waiter_registration_cas_contention_falls_back_to_wait(self):
+        result = shell('''
+refuse() { echo "REFUSED $1"; exit 0; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry) echo continuation ;;
+    ref-then) echo "WAITED"; exit 0 ;;
+    *) echo DISPATCH >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=before
+  lines=("runs 1 a $EPOCHSECONDS $EPOCHSECONDS warm")
+}
+write_queue() { return 1; }
+sleep() { :; }
+send synthetic/build
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "WAITED")
+        self.assertNotIn("DISPATCH", result.stderr)
+        self.assertNotIn("REFUSED", result.stdout)
+
+    def test_clock_skew_yielding_clamps_wait_timeout_to_at_least_one(self):
+        self.check('''
+now=$EPOCHSECONDS
+# sent is ahead of the builder/current clock by 60s (inter-host skew), so yield_until - sent < 0.
+sent=$((now + 60))
+call_id=w-skew-new
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry) echo continuation ;;
+    ref-then) printf '%s\n' "$@" > /tmp/skew_wait_args; return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("ended 1 $((now - 2))"
+         "waiter w-skew-old $((now - 100)) $((now - 5))")
+}
+write_queue() { head=h1; }
+send synthetic/build
+timeout_arg="$(grep '^--timeout=' /tmp/skew_wait_args)"
+timeout_val="${timeout_arg#--timeout=}"
+[ "$timeout_val" -ge 1 ]
+''')
 
 
 if __name__ == "__main__":
