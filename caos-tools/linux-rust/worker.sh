@@ -290,12 +290,16 @@ send() { # <queue's name>
         deadline_msg="all builders for $1 are busy; waited $((EPOCHSECONDS - sent))s without a free builder (timeout ${limit}s); nothing ran; retry later"
         break
       fi
-      if [ -z "$my_seen" ] || [ $((EPOCHSECONDS - my_seen)) -ge "$WAITER_REFRESH" ]; then
+      if [ $((wait_deadline - EPOCHSECONDS)) -gt 1 ] &&
+        { [ -z "$my_seen" ] || [ $((EPOCHSECONDS - my_seen)) -ge "$WAITER_REFRESH" ]; }; then
         if ! write_queue "${kept[@]}" "waiter $id $sent $EPOCHSECONDS"; then
           sleep "0.$((RANDOM % 5 + 1))"
           continue
         fi
         my_seen=$EPOCHSECONDS
+        if [ "$EPOCHSECONDS" -ge "$wait_deadline" ]; then
+          continue
+        fi
       fi
       break
     fi
@@ -308,7 +312,7 @@ send() { # <queue's name>
         fi
       fi
       builder=
-      deadline_msg="all builders for $1 are busy; waited $((EPOCHSECONDS - sent))s (timeout ${limit}s); nothing ran; retry later"
+      deadline_msg="call timed out before starting ($((EPOCHSECONDS - sent))s elapsed, timeout ${limit}s); nothing ran; retry later"
       break
     fi
     add=()

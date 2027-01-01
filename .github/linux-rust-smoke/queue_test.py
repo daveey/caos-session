@@ -474,7 +474,7 @@ write_queue() { head=h1; }
 send synthetic/build
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("REFUSED all builders for synthetic/build are busy", result.stdout)
+        self.assertIn("REFUSED call timed out before starting", result.stdout)
 
     def test_clock_skew_does_not_inflate_dispatched_timeout_above_limit(self):
         self.check('''
@@ -495,6 +495,34 @@ read_queue() { head=h0; lines=("ended 1 $((now - 10))"); }
 write_queue() { head=h1; }
 send synthetic/build
 grep -qx -- "--timeout=60" /tmp/skew_req_args
+''')
+
+    def test_imminent_expiry_skips_waiter_registration(self):
+        self.check('''
+now=$EPOCHSECONDS
+limit=1
+sent=$now
+call_id=w-onesec
+rm -f /tmp/onesec_writes
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry) echo continuation ;;
+    ref-then) printf '%s\n' "$@" > /tmp/onesec_wait_args; return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("runs 1 a $((now - 10)) $now warm"
+         "runs 2 b $((now - 10)) $now warm"
+         "runs 3 c $((now - 10)) $now warm")
+}
+write_queue() { printf '%s\n' "$*" > /tmp/onesec_writes; head=h1; }
+send synthetic/build
+[ ! -e /tmp/onesec_writes ]
+grep -qx -- "--timeout=1" /tmp/onesec_wait_args
 ''')
 
 
