@@ -295,6 +295,33 @@ send synthetic/build
         self.assertNotIn("DISPATCH", result.stderr)
         self.assertNotIn("REFUSED", result.stdout)
 
+    def test_clock_skew_yielding_clamps_wait_timeout_to_at_least_one(self):
+        self.check('''
+now=$EPOCHSECONDS
+# sent is ahead of the builder/current clock by 60s (inter-host skew), so yield_until - sent < 0.
+sent=$((now + 60))
+call_id=w-skew-new
+refuse() { echo "REFUSED $1" >&2; exit 1; }
+caos() {
+  case "$1" in
+    hash) echo abcdef0123456789 ;;
+    curry) echo continuation ;;
+    ref-then) printf '%s\n' "$@" > /tmp/skew_wait_args; return 0 ;;
+    *) echo "UNEXPECTED $1" >&2; exit 99 ;;
+  esac
+}
+read_queue() {
+  head=h0
+  lines=("ended 1 $((now - 2))"
+         "waiter w-skew-old $((now - 100)) $((now - 5))")
+}
+write_queue() { head=h1; }
+send synthetic/build
+timeout_arg="$(grep '^--timeout=' /tmp/skew_wait_args)"
+timeout_val="${timeout_arg#--timeout=}"
+[ "$timeout_val" -ge 1 ]
+''')
+
 
 if __name__ == "__main__":
     unittest.main()

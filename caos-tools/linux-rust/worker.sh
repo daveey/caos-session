@@ -277,9 +277,9 @@ send() { # <queue's name>
   done
   if [ -z "$builder" ]; then
     left=$((sent + patience - EPOCHSECONDS))
-    if [ "$left" -lt 1 ]; then left=1; fi
-    if [ "$left" -gt "$patience" ]; then left=$patience; fi
+    if [ "$patience" -gt 0 ] && [ "$left" -gt "$patience" ]; then left=$patience; fi
     if [ "$left" -gt "$WAITER_REFRESH" ]; then left=$WAITER_REFRESH; fi
+    if [ "$left" -lt 1 ]; then left=1; fi
     # The first run's own arguments every time, so that they don't pile up. The round
     # makes each run's arguments new: the server takes equal ones for a loop.
     first_args="${first_args:-$(caos hash /cas/args)}"
